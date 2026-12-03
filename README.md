@@ -44,7 +44,18 @@ export function Editor() {
 }
 ```
 
-The example above uses in-memory history. The standalone app demonstrates persistent media import and document history in `app/main.tsx` and `app/local-project.ts`. The stylesheet uses Tailwind CSS 4. Hosts with their own theme can scan the package source and supply their existing semantic color tokens. For Next.js source packages, include `@thusdesign/video-editor` in `transpilePackages`.
+The example above uses in-memory history. The standalone app demonstrates persistent media import and document history in `app/main.tsx` and `app/local-project.ts`. The stylesheet uses Tailwind CSS 4. Hosts with their own theme can scan the package source and supply their existing semantic color tokens. For Next.js source packages, include `@thusdesign/video-editor` in `transpilePackages`. The pitch-preserving audio worklet is a separate same-origin asset. If webpack reports that the `signalsmith-stretch` package entry is not exported for a URL dependency, enable the ESM import condition for URL assets in the host's webpack configuration:
+
+```js
+webpack(config) {
+  const url = config.resolve.byDependency?.url;
+  config.resolve.byDependency = {
+    ...config.resolve.byDependency,
+    url: { ...url, conditionNames: ["import", ...(url?.conditionNames ?? ["..."])] },
+  };
+  return config;
+}
+```
 
 ## Host integration
 
