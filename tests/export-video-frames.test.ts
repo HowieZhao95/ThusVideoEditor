@@ -1,16 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputVideoTrack, VideoSample, VideoSampleSink } from "mediabunny";
 import { ExportVideoFrames } from "../src/lib/export-video-frames";
 
-const video = { videoWidth: 720, videoHeight: 480 };
+const video = { videoWidth: 720, videoHeight: 480 } as HTMLVideoElement;
 const target = (timestamp: number) => ({
   track: {} as InputVideoTrack,
   timestamp,
   seekTime: timestamp + 0.01,
 });
-function sample(timestamp: number, rotation = 0) {
+function sample(timestamp: number, rotation = 0, matrix = "bt709") {
   return {
-    timestamp, rotation, displayWidth: 720, displayHeight: 480,
+    timestamp, rotation, colorSpace: { matrix }, displayWidth: 720, displayHeight: 480,
     close: vi.fn(),
   } as unknown as VideoSample;
 }
@@ -31,6 +31,14 @@ function reader(...samples: VideoSample[]) {
 }
 
 describe("sequential video export", () => {
+  beforeEach(() => {
+    vi.stubGlobal("VideoFrame", class {
+      colorSpace = { matrix: "bt709" };
+      close = vi.fn();
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
   it("selects exact variable-rate packets, repeats frames and releases skipped ones", async () => {
     const [first, skipped, last] = [sample(1), sample(1.04), sample(1.11)];
     const { frames, open, release } = reader(first, skipped, last);
@@ -47,8 +55,8 @@ describe("sequential video export", () => {
     await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
   });
 
-  it("falls back to seeking for gaps or rotated sources without repeated decoder setup", async () => {
-    for (const bad of [sample(1.05), sample(1, 90)]) {
+  it("falls back to seeking for gaps, rotation or different color matrices without repeated decoder setup", async () => {
+    for (const bad of [sample(1.05), sample(1, 90), sample(1, 0, "smpte170m")]) {
       const { frames, open } = reader(bad);
       expect(await frames.read("a", video, target(1))).toBeUndefined();
       expect(await frames.read("a", video, target(1.05))).toBeUndefined();

@@ -3,6 +3,7 @@ import type { InputVideoTrack, VideoSample, VideoSampleSink } from "mediabunny";
 type Cursor = {
   samples: AsyncGenerator<VideoSample, void, unknown>;
   current?: VideoSample;
+  color: VideoColorSpace;
 };
 
 // Samples can be rounded to WebCodecs microseconds. Always match the original
@@ -38,7 +39,7 @@ export class ExportVideoFrames {
   /** Keep at most two decoder queues for cuts and dissolves. Unsupported
    * tracks, additional layers and mismatched timestamps keep the seek path. */
   async read(
-    id: string, video: Pick<HTMLVideoElement, "videoWidth" | "videoHeight">,
+    id: string, video: HTMLVideoElement,
     target: { track: InputVideoTrack; timestamp: number; seekTime: number }
   ): Promise<VideoSample | undefined> {
     if (this.disposed || this.fallback.has(id)) return;
@@ -46,8 +47,18 @@ export class ExportVideoFrames {
     if (!cursor && this.cursors.size >= 2) return;
     try {
       if (!cursor) {
-        cursor = { samples: new this.Sink(target.track).samples(target.seekTime) };
-        this.cursors.set(id, cursor);
+        // Untagged SD material can default to BT.601 in <video> and BT.709
+        // in WebCodecs. Check the actual playback interpretation once per clip.
+        const reference = new VideoFrame(video);
+        try {
+          cursor = {
+            color: reference.colorSpace,
+            samples: new this.Sink(target.track).samples(target.seekTime),
+          };
+          this.cursors.set(id, cursor);
+        } finally {
+          reference.close();
+        }
       }
       while (!cursor.current || cursor.current.timestamp < target.timestamp - EPSILON) {
         cursor.current?.close();
@@ -61,9 +72,16 @@ export class ExportVideoFrames {
         cursor.current = next.value;
       }
       const sample = cursor.current;
-      if (sample && Math.abs(sample.timestamp - target.timestamp) <= EPSILON &&
-          sample.rotation === 0 && sample.displayWidth === video.videoWidth &&
-          sample.displayHeight === video.videoHeight) {
+      const { color } = cursor;
+      if (
+        sample && Math.abs(sample.timestamp - target.timestamp) <= EPSILON &&
+        sample.rotation === 0 && sample.displayWidth === video.videoWidth &&
+        sample.displayHeight === video.videoHeight &&
+        sample.colorSpace.matrix === color.matrix &&
+        sample.colorSpace.fullRange === color.fullRange &&
+        sample.colorSpace.primaries === color.primaries &&
+        sample.colorSpace.transfer === color.transfer
+      ) {
         return sample;
       }
     } catch {
