@@ -1,6 +1,10 @@
 "use client";
+
+import { ownsEditorKey } from "./lib/editor-shortcuts";
+import { Parameter } from "./ui/parameter";
 import { useEffect, useRef, useState } from "react";
 import { Video } from "lucide-react";
+import { uniqueName } from "./lib/editor-names";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { useEditorState } from "./hooks/useEditorState";
 import { getPlaybackClockFrame } from "./hooks/usePlaybackClock";
@@ -37,10 +41,15 @@ export function MulticamControls() {
   const picks = videos.filter((v) => checked.includes(v.id)),
     master = picks.find((v) => v.id === masterId) ?? picks[0],
     fps = state.config.fps;
+  const primaryName = master?.name.trim().replace(/\.[a-z0-9]{1,8}$/i, "");
+  const suggestedName = uniqueName(
+    primaryName ? primaryName + " · " + t("multicam") : t("cameraGroupName"),
+    groups.map((g) => g.name)
+  );
   const createForm = () => {
     setChecked(videos.map((v) => v.id));
     setMaster(videos[0]?.id ?? "");
-    setName(t("cameraGroupName"));
+    setName("");
     setCreating(true);
     setError("");
     setAlignment("starts");
@@ -87,18 +96,11 @@ export function MulticamControls() {
     const onKey = (event: KeyboardEvent) => {
       if (
         event.repeat ||
-        event.defaultPrevented ||
+        ownsEditorKey(event) ||
         event.altKey ||
         event.metaKey ||
         event.ctrlKey ||
-        event.isComposing ||
         !/^[1-9]$/.test(event.key)
-      )
-        return;
-      const node = event.target;
-      if (
-        node instanceof HTMLElement &&
-        (node.isContentEditable || node.closest("input, textarea, select, [aria-modal=true]"))
       )
         return;
       const angle = group.angles[Number(event.key) - 1];
@@ -159,7 +161,7 @@ export function MulticamControls() {
       const action: CreateMulticam = {
         type: "CREATE_MULTICAM",
         id,
-        name: name.trim(),
+        name: name.trim() || suggestedName,
         masterId: master.id,
         masterHasAudio: hasAudio,
         audioId: crypto.randomUUID(),
@@ -206,9 +208,9 @@ export function MulticamControls() {
           type="button"
           aria-label={t("multicam")}
           title={t("multicam")}
-          className="grid size-8 shrink-0 place-items-center rounded-md hover:bg-accent focus-visible:bg-accent"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent"
         >
-          <Video size={16} />
+          <Video size={16} /> {t("multicam")}
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -218,11 +220,13 @@ export function MulticamControls() {
       >
         <h3 className="font-medium text-sm">{t("multicam")}</h3>
         {creating || !group ? (
-          <fieldset disabled={busy} className="grid gap-2">
-            <label className="grid gap-1">
+          <fieldset disabled={busy} className="grid min-w-0 gap-2">
+            <label className="grid min-w-0 gap-1">
               {t("cameraGroupName")}
               <input
                 className={button}
+                aria-label={t("cameraGroupName")}
+                placeholder={suggestedName}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
@@ -243,14 +247,15 @@ export function MulticamControls() {
                       );
                     }}
                   />
-                  {v.name}
+                  <span className="truncate" title={v.name}>{v.name}</span>
                 </label>
               ))}
             </div>
-            <label className="grid gap-1">
+            <label className="grid min-w-0 gap-1">
               {t("masterCamera")}
               <select
-                className={button}
+                className={button + " min-w-0"}
+                aria-label={t("masterCamera")}
                 value={master?.id ?? ""}
                 onChange={(e) => {
                   setMaster(e.target.value);
@@ -264,10 +269,11 @@ export function MulticamControls() {
                 ))}
               </select>
             </label>
-            <label className="grid gap-1">
+            <label className="grid min-w-0 gap-1">
               {t("syncMethod")}
               <select
                 className={button}
+                aria-label={t("syncMethod")}
                 value={alignment}
                 onChange={(e) => {
                   setAlignment(e.target.value);
@@ -296,32 +302,29 @@ export function MulticamControls() {
               picks
                 .filter((v) => v !== master)
                 .map((v) => (
-                  <label
-                    key={v.id}
-                    className="flex items-center justify-between"
-                  >
-                    {v.name} · {t("syncOffset")}
-                    <input
-                      type="number"
-                      step={1}
-                      aria-label={`${v.name} ${t("syncOffset")}`}
-                      className={button + " w-16"}
+                  <div key={v.id} className="grid min-w-0 gap-1">
+                    <span className="flex gap-1">
+                      <span className="truncate" title={v.name}>{v.name}</span>
+                      <span className="shrink-0 text-muted-foreground">· {t("syncOffset")}</span>
+                    </span>
+                    <Parameter
+                      label={v.name + " " + t("syncOffset")}
+                      min={-Math.round(5 * fps)}
+                      max={Math.round(5 * fps)}
+                      soft
+                      reset={0}
+                      fps={fps}
                       value={Math.round((offsets[v.id] ?? 0) * fps)}
-                      onChange={(e) => {
-                        if (Number.isFinite(e.currentTarget.valueAsNumber))
-                          setOffsets({
-                            ...offsets,
-                            [v.id]: e.currentTarget.valueAsNumber / fps,
-                          });
-                      }}
+                      onChange={(frames) =>
+                        setOffsets((current) => ({ ...current, [v.id]: frames / fps }))
+                      }
                     />
-                  </label>
+                  </div>
                 ))}
             <button
               type="button"
               className={button}
               disabled={
-                !name.trim() ||
                 picks.length < 2 ||
                 (alignment === "waveform" && !aligned)
               }

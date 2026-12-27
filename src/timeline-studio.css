@@ -1,0 +1,260 @@
+/* The timeline uses the full width of the workbench. */
+.tve-tools > div { min-height: 45px; padding: 6px 14px; }
+.tve-tools [data-toolbar-pill] {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  padding: 0;
+  gap: 5px;
+}
+.tve-tools [data-toolbar-pill] > button:not(:disabled) { color: #c8c9d3; }
+.tve-tools [data-toolbar-pill] > button[aria-pressed=true] { color: #b5a4ff; background: #39314d; }
+.tve-tools [data-toolbar-pill] > .tve-tool-icon { width: 30px; height: 30px; }
+.tve-marker-controls { display: flex; align-items: center; height: 100%; gap: 2px; }
+.tve-marker-controls button {
+  height: 30px;
+  width: 28px;
+  display: grid;
+  place-items: center;
+  color: #c9cbd4;
+  border-radius: 5px;
+}
+.tve-marker-controls button[aria-keyshortcuts*="Shift"] { width: 20px; }
+.tve-marker-controls button:hover:enabled, .tve-track-label:hover, .tve-add-track:hover {
+  background: #ffffff09;
+}
+.tve-lanes { background: #191a1e; }
+.tve-track-labels { background: #1b1c20; }
+.tve-track-label, .tve-track-pick, .tve-layer-pick, .tve-layer-track, .tve-add-track, .tve-layer-add {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.tve-track-label {
+  padding: 0 3px 0 7px;
+  border-bottom: 1px solid #2e2f34;
+  color: #c4c5d1;
+  font-size: 12px;
+  position: relative;
+  gap: 2px;
+}
+/* Keep the two track switches at the same coordinates for every hover and
+   focus state. Secondary actions reserve their own hit targets to the left. */
+.tve-track-labels { container-type: inline-size; }
+.tve-track-label .tve-lane-actions { flex: none; gap: 0; }
+.tve-track-label .tve-lane-actions button { width: 22px; }
+.tve-track-label .tve-track-secondary { order: -1; opacity: .75; }
+@media (hover: hover) and (pointer: fine) {
+  .tve-track-label:not(:hover,:focus-within) .tve-track-secondary { visibility: hidden; }
+}
+[data-track-hidden] > .tve-track-pick,
+[data-track-hidden] > [data-tve-clip],
+.tve-layers [data-track-hidden] .tve-layer-pick { opacity: .52; }
+.tve-layer-track .tve-lane-actions { flex-shrink: 0; }
+.tve-track-label:is(:hover,:focus-within) .tve-track-secondary:enabled { opacity: 1; }
+.tve-track-label[data-selected], .tve-layer[data-selected] { color: #d0c6ff; background: #353047; }
+.tve-track-pick, .tve-layer-pick {
+  text-align: left;
+  height: 100%;
+  padding: 0 5px;
+  flex: 1;
+}
+.tve-track-label .tve-track-pick { gap: 5px; padding: 0; }
+@container (width < 140px) {
+  .tve-track-label { padding-inline: 5px 2px; }
+  .tve-track-label .tve-lane-actions button { width: 20px; }
+  .tve-track-label .tve-track-pick { gap: 4px; }
+}
+.tve-track-pick svg, .tve-layer-pick svg { flex-shrink: 0; stroke-width: 1.6; }
+.tve-track-pick svg { color: #9c9ead; }
+.tve-track-label .tve-lane-actions button:last-child:hover, .tve-layer-delete:hover { color: #ff928e; }
+.tve-add-track, .tve-layer-add { height: 100%; color: #c4c6d0; width: 100%; font-size: 12px; justify-content: center; }
+.tve-track-menu {
+  z-index: 150;
+  min-width: 150px;
+  border: 1px solid #42434b;
+  background: #26272d;
+  color: #e1e2ea;
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 8px 22px #0006;
+  font-size: 12px;
+}
+.tve-track-menu [role=menuitem] {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  outline: none;
+}
+.tve-track-menu [data-highlighted] { background: #39394a; }
+.tve-track-confirm { grid-template-columns: minmax(0, 1fr); }
+.tve-track-confirm .tve-delete-title {
+  min-width: 0;
+  padding-inline-end: 18px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.4;
+}
+.tve-track-confirm > div { display: flex; justify-content: flex-end; gap: 8px; }
+.tve-track-confirm > div button { background: #303138; border-radius: 6px; padding: 7px 16px; }
+.tve-track-confirm > div button:last-child { background: #ff8588; color: #381621; }
+
+/* Scrubbing and dragging share the same x origin, including the first frame. */
+.tve-ruler { overflow: hidden; z-index: 22; }
+.tve-tick { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.tve-tick i { position: absolute; width: 1px; bottom: 0; height: 4px; background: #454650; }
+.tve-tick i:first-child { height: 6px; background: #666876; }
+.tve-tick span {
+  position: absolute;
+  bottom: 7px;
+  transform: translateX(-50%);
+  font: 10px/1 ui-monospace, monospace;
+  color: #b3b5c2;
+}
+.tve-tick[data-start] span { transform: translateX(10px); }
+.tve-needle { z-index: 23; }
+.tve-needle[data-start] > div {
+  translate: 0;
+  clip-path: polygon(0 0,100% 0,100% 66%,0 100%);
+}
+.tve-marker[data-start] { transform: none; }
+.tve-marker {
+  position: absolute;
+  top: 0;
+  width: 14px;
+  height: 13px;
+  cursor: ew-resize;
+  touch-action: none;
+  transform: translateX(-50%);
+}
+.tve-marker::before {
+  content: "";
+  position: absolute;
+  inset: 2px 3px 3px;
+  background: #f6c377;
+  clip-path: polygon(0 0,100% 0,100% 66%,50% 100%,0 66%);
+}
+.tve-marker[data-kind=clip] { top: auto; bottom: -2px; }
+.tve-marker[data-kind=clip]::before { background: #b5a4ff; clip-path: polygon(50% 0,100% 50%,50% 100%,0 50%); }
+.tve-marker:hover::before { background: #fff; }
+.tve-marker-input {
+  position: absolute;
+  z-index: 30;
+  width: 120px;
+  padding: 3px 6px;
+  top: 3px;
+  font-size: 12px;
+  background: #292a32;
+  border: 1px solid #b5a4ff;
+  border-radius: 4px;
+}
+
+.tve-lanes [data-tve-clip] { border-radius: 5px; overflow: hidden; }
+.tve-lanes [data-tve-clip][data-selected] { box-shadow: 0 0 0 1px #b5a4ff; z-index: 2; }
+.tve-clip-title {
+  position: absolute;
+  inset: 0;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #ebe5ff;
+  pointer-events: none;
+}
+.tve-clip-title svg { width: 12px; height: 12px; flex: none; stroke-width: 1.65; }
+[data-tve-clip=video] .tve-clip-title,
+[data-tve-clip=image] .tve-clip-title,
+[data-tve-clip=audio] .tve-clip-title { height: 20px; }
+[data-tve-clip=video] .tve-clip-title { background: #293e5c; color: #dce9ff; }
+[data-tve-clip=image] .tve-clip-title { background: #534231; color: #ffe2c3; }
+[data-tve-clip=audio] .tve-clip-title { color: #b5eee6; }
+[data-tve-clip=group] .tve-clip-title { background: #453a65; }
+[data-tve-clip]:is([data-tve-clip=video],[data-tve-clip=image])[data-selected] .tve-clip-title {
+  background: #514581;
+  color: #fcfaff;
+}
+[data-tve-clip=video] .tve-filmstrip > div { top: -6px; bottom: -6px; }
+.tve-embedded-wave, .tve-track-wave { position: absolute; pointer-events: none; inset: 20px 0 2px; }
+.tve-embedded-wave { inset: auto 0 0; height: 13px; }
+.tve-embedded-wave:has(svg) { background: #12212680; }
+.tve-track-wave path, .tve-embedded-wave path { vector-effect: non-scaling-stroke; stroke-width: 1.5px; }
+.tve-lanes button[aria-haspopup=dialog] {
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: #202125;
+  color: #c0c1cf;
+  border: 1px solid #595a66;
+  width: 21px;
+  height: 21px;
+  font-size: 10px;
+}
+.tve-lanes button[aria-haspopup=dialog]:hover { color: #b5a4ff; background: #34333e; }
+
+/* Layers share timeline track switches because lock and mute apply to a whole lane. */
+.tve-layer-track { margin-top: 10px; padding: 3px 6px; color: #a8abb9; }
+.tve-layer-track > button { text-align: left; font-weight: 600; }
+.tve-layer-track > button[aria-pressed=true] { color: #b5a4ff; }
+.tve-layer-track > span { font-size: 11px; color: #9294a3; }
+.tve-layer-track .tve-lane-actions { margin-left: auto; }
+.tve-layer { display: flex; align-items: center; color: #e1e2e9; height: 36px; border-radius: 6px; padding: 0 5px; }
+.tve-layer:not([data-selected]):hover { background: #ffffff0a; }
+.tve-layer > .tve-icon { width: 20px; height: 24px; }
+.tve-layer > .tve-icon svg { width: 13px; }
+.tve-layer > [aria-expanded=false] svg { transform: rotate(-90deg); }
+.tve-layer-delete { opacity: 0; }
+.tve-layer:is(:hover,:focus-within) .tve-layer-delete { opacity: 1; }
+.tve-layer + ul { padding-left: 18px; }
+.tve-layer-add { height: 32px; border-radius: 6px; background: #2a2b30; margin-top: 14px; }
+.tve-layer-add:hover { background: #35363d; }
+
+/* Dense caption seams keep their transition command available on hover and keyboard focus. */
+.tve-lanes [data-lane-kind=text] button[aria-haspopup=dialog]:not(:hover,:focus,[aria-expanded=true]) {
+  opacity: 0;
+}
+
+@container (width < 860px) {
+  .tve-tools > div { padding-inline: 7px; }
+  .tve-tools [data-toolbar-pill] { gap: 2px; }
+  .tve-tools .tve-param { width: 116px; }
+  .tve-tools [data-toolbar-pill] > .tve-tool-icon { width: 27px; }
+}
+
+/* Clip commands open at the pointer or the focused clip. */
+.tve-clip-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: min(214px, 100vw - 12px);
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+  padding: 5px;
+}
+.tve-clip-menu [role=menuitem] {
+  width: 100%;
+  min-height: 32px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 16px;
+  color: #ebebf2;
+  overflow-wrap: anywhere;
+}
+.tve-clip-menu svg { flex: none; stroke-width: 1.6; }
+.tve-clip-menu kbd { margin-left: auto; padding-left: 12px; color: #aaaebd; font: 11px ui-sans-serif,sans-serif; }
+.tve-clip-menu [role=menuitem]:focus { color: #dfd6ff; background: #403951; }
+.tve-clip-menu [role=menuitem]:disabled { opacity: .4; cursor: default; }
+.tve-clip-menu [role=separator] { margin: 4px 6px; border-top: 1px solid #393a42; }
+.tve-clip-menu [role=menuitem]:last-child { color: #ff999a; }
+.tve-clip-menu [role=menuitem]:last-child:focus { background: #502e39; }
+.tve-lanes [data-tve-clip]:focus-visible { outline: 2px solid #c8bbff; outline-offset: -2px; }

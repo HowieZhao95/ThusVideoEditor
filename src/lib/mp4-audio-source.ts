@@ -101,19 +101,27 @@ export async function createMp4AudioSource(
   bunny: Bunny,
   settings: Settings,
   totalFrames: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  encoderType: "native" | "wasm" = "native"
 ) {
   const { sampleRate, numberOfChannels, bitrate } = settings;
-  const key = [sampleRate, numberOfChannels, bitrate].join("/");
-  let clock = clocks.get(key);
-  if (!clock) {
-    clock = measure(bunny, settings).catch((error) => {
-      clocks.delete(key);
-      throw error;
-    });
-    clocks.set(key, clock);
+  // The bundled FFmpeg AAC-LC encoder has exactly one 1024-sample priming
+  // frame. Its packet timestamps start at zero, so trim this frame ourselves.
+  // No AAC decoder (including decodeAudioData) is required on this path.
+  let calibration: Calibration = { delay: 1024, packetFrames: 1024 };
+  if (encoderType === "native") {
+    const key = [sampleRate, numberOfChannels, bitrate].join("/");
+    let clock = clocks.get(key);
+    if (!clock) {
+      clock = measure(bunny, settings).catch((error) => {
+        clocks.delete(key);
+        throw error;
+      });
+      clocks.set(key, clock);
+    }
+    calibration = await clock;
   }
-  const { delay, packetFrames } = await clock;
+  const { delay, packetFrames } = calibration;
   signal?.throwIfAborted();
   const timeline = aacPacketTimeline(delay, packetFrames, totalFrames);
   const source = new bunny.EncodedAudioPacketSource("aac");

@@ -1,14 +1,18 @@
 "use client";
 
-import { memo, useState, useRef, useEffect, useCallback } from "react";
+import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { Lock, Volume2, VolumeX, Pencil, Scissors, Copy, Trash2, Ungroup } from "lucide-react";
+import { editorShortcuts } from "./lib/editor-shortcuts";
+import { AudioLines, BetweenHorizontalEnd, SkipBack, Film, Type, Shapes, Pencil, Scissors, Copy, Trash2, Ungroup, Plus, ChevronDown } from "lucide-react";
 import { useScopedI18n as _useScopedI18n } from "./i18n";
-import { useEditorState, useIsCanvasBacked } from "./hooks/useEditorState";
+import { useEditorState, useIsCanvasBacked, type EditorState } from "./hooks/useEditorState";
 import { insertElementBefore, rippleDeleteElement } from "./lib/timeline-document-edits";
-import { subscribePlaybackClock } from "./hooks/usePlaybackClock";
+import { getSplitFrame, subscribePlaybackClock, useCanSplitAtPlayhead } from "./hooks/usePlaybackClock";
 import { TimelineTransitionMenu } from "./timeline-transition-menu";
 import { TimelineMarkerControls, TimelineMarkers } from "./timeline-markers";
+import { LayerIcon, TrackSwitches } from "./LayerPanel";
+import { DropdownMenu } from "radix-ui";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import { ClipThumbnails } from "./ClipThumbnails";
 import { AudioWaveformViz } from "./AudioWaveformViz";
 
@@ -19,7 +23,6 @@ import {
   AUDIO_TRACK_COLOR,
   GROUP_CLIP_COLOR,
   DEFAULT_TRACKS,
-  TRACK_HEIGHT,
   RULER_HEIGHT,
   buildElementToGroupMap,
   type Track,
@@ -30,45 +33,51 @@ import {
 // ---------------------------------------------------------------------------
 
 function TimeRuler({
-  totalFrames,
+  markers,
+  dragPreview,
   fps,
   zoomLevel,
   totalWidth,
   visibleStart,
   visibleEnd,
 }: {
+  markers: boolean;
+  dragPreview: ReturnType<typeof useTimeline>["dragPreview"];
   visibleStart: number;
   visibleEnd: number;
-  totalFrames: number;
   fps: number;
   zoomLevel: number;
   totalWidth: number;
 }) {
   const marks: React.ReactNode[] = [];
-  const pixelsPerSecond = fps * zoomLevel;
+  const pixelsPerSecond = Math.max(1, fps * zoomLevel);
   const markInterval =
-    pixelsPerSecond < 40 ? 5 : pixelsPerSecond < 100 ? 2 : 1;
+    pixelsPerSecond < 16 ? 10 : pixelsPerSecond < 40 ? 5 : pixelsPerSecond < 100 ? 2 : 1;
 
-  const firstSecond = Math.max(0, Math.floor(visibleStart / (fps * zoomLevel) / markInterval) * markInterval);
-  const lastSecond = Math.min(totalFrames / fps, visibleEnd / (fps * zoomLevel));
+  const firstSecond = Math.max(0, Math.floor(visibleStart / pixelsPerSecond / markInterval) * markInterval);
+  // Empty projects still have a usable ruler spanning the whole viewport.
+  const lastSecond = Math.min(totalWidth, visibleEnd) / pixelsPerSecond;
   for (let sec = firstSecond; sec <= lastSecond; sec += markInterval) {
-    const x = sec * fps * zoomLevel;
+    const x = sec * pixelsPerSecond;
     marks.push(
-      <div key={sec} className="absolute top-0 h-full" style={{ left: x }}>
-        <div className="w-px h-2.5 bg-border" />
-        <span className="absolute top-2.5 -translate-x-1/2 text-[9px] text-muted-foreground/60 font-mono tabular-nums whitespace-nowrap select-none">
-          {sec}s
-        </span>
+      <div key={sec} className="tve-tick" data-start={sec === 0 || undefined} style={{ left: x }}>
+        {Array.from({length: 4}, (_, part) => (
+          <i key={part} style={{ left: part * pixelsPerSecond * markInterval / 4 }} />
+        ))}
+        {x < totalWidth - 20 && <span>
+          {String(Math.floor(sec / 60)).padStart(2, "0")}:{String(sec % 60).padStart(2, "0")}
+        </span>}
       </div>,
     );
   }
 
   return (
     <div
-      className="sticky top-0 z-10 h-5 border-b border-border/70 bg-card"
-      style={{ width: totalWidth }}
+      className="tve-ruler sticky top-0 z-10 h-5 border-b border-border/70 bg-card"
+      style={{ width: totalWidth, height:RULER_HEIGHT }}
     >
       {marks}
+      {markers && <TimelineMarkers visibleStart={visibleStart} visibleEnd={visibleEnd} dragPreview={dragPreview} />}
     </div>
   );
 }
@@ -82,15 +91,55 @@ const VIEWPORT_OVERSCAN_PX = 600;
 // Track Label (with inline rename on double-click)
 // ---------------------------------------------------------------------------
 
+function AddTrack() {
+  const { state, dispatch } = useEditorState();
+  const t = useScopedI18n("editor.timeline");
+  const add = (type: Track["type"]) => {
+    const prefix = type === "audio" ? "A" : "V";
+    const tracks = state.config.tracks ?? DEFAULT_TRACKS;
+    let number = 1;
+    for (const track of tracks) {
+      if (track.id.startsWith(prefix) && /^\d+$/.test(track.id.slice(1))) {
+        number = Math.max(number, Number(track.id.slice(1)) + 1);
+      }
+    }
+    const id = prefix + number;
+    dispatch({ type: "ADD_TRACK", track: { id, name: id, type, locked: false, muted: false } });
+    dispatch({ type: "SELECT_TRACK", trackId: id });
+  };
+  return <DropdownMenu.Root>
+    <DropdownMenu.Trigger className="tve-add-track" type="button">
+      <Plus size={14}/>{t("addTrack")}<ChevronDown size={12}/>
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Portal>
+      <DropdownMenu.Content align="start" sideOffset={5} className="tve-track-menu">
+        <DropdownMenu.Item onSelect={() => add("video")}><Film size={15}/>{t("addVideoTrack")}</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={() => add("audio")}><AudioLines size={15}/>{t("addAudioTrack")}</DropdownMenu.Item>
+      </DropdownMenu.Content>
+    </DropdownMenu.Portal>
+  </DropdownMenu.Root>;
+}
+
 function TrackLabel({
   track,
+  row,
+  selected,
+  occupied,
   dispatch,
 }: {
   track: Track;
+  row: ReturnType<typeof useTimeline>["layout"]["rows"][number];
+  selected: boolean;
+  occupied: boolean;
   dispatch: ReturnType<typeof useEditorState>["dispatch"];
 }) {
+  const t = useScopedI18n("editor.timeline");
+  const Icon = row.kind === "text" ? Type : row.kind === "shape" ? Shapes : row.kind === "audio" ? AudioLines : Film;
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(track.name);
+  const [confirming, setConfirming] = useState(false);
+  const edit = () => { if (!track.locked) { setDraft(track.name); setIsEditing(true); } };
+  const remove = () => dispatch({ type: "DELETE_TRACK", trackId: track.id });
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -102,117 +151,83 @@ function TrackLabel({
 
   const commit = useCallback(() => {
     const trimmed = draft.trim();
-    if (trimmed && trimmed !== track.name) {
+    if (!track.locked && trimmed && trimmed !== track.name) {
       dispatch({ type: "UPDATE_TRACK", trackId: track.id, patch: { name: trimmed } });
     }
     setIsEditing(false);
-  }, [draft, track.name, track.id, dispatch]);
+  }, [draft, track.name, track.id, track.locked, dispatch]);
 
   return (
-    <div className="relative flex items-center gap-1.5 shrink-0 px-2 text-sm text-muted-foreground border-b border-border/60 group/label" style={{ height: TRACK_HEIGHT }}>
-      <div
-        className="w-2.5 h-2.5 rounded-full shrink-0"
-        style={{
-          backgroundColor:
-            track.type === "audio" ? AUDIO_TRACK_COLOR : "#6366f1",
-        }}
-      />
+    <div className="tve-track-label" data-track-hidden={track.type === "video" && track.hidden || undefined} style={{ height: row.height }} data-selected={selected || undefined}>
       {isEditing ? (
         <input
           ref={inputRef}
+          aria-label={t("renameObject")}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={e => setDraft(e.target.value)}
           onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") commit();
-            if (e.key === "Escape") { setDraft(track.name); setIsEditing(false); }
+          onKeyDown={e => {
             e.stopPropagation();
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") setIsEditing(false);
           }}
-          className="flex-1 min-w-0 bg-accent rounded px-1 text-[13px] font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="tve-name-input"
         />
       ) : (
-        <span
-          className="flex-1 truncate text-[13px] font-medium cursor-default"
-          onDoubleClick={() => { setDraft(track.name); setIsEditing(true); }}
-        >
-          {track.name}
-        </span>
-      )}
-      {/* Lock icon (always visible) */}
-      {track.locked && <Lock className="h-4 w-4 text-muted-foreground/70" />}
-      {/* Hover action buttons — absolute overlay with bg so they don't cover text when hidden */}
-      <div className="absolute inset-0 flex items-center justify-end gap-0.5 px-1 bg-white/90 dark:bg-background/90 opacity-0 group-hover/label:opacity-100 transition-opacity pointer-events-none group-hover/label:pointer-events-auto">
-        {/* Pencil */}
-        {!isEditing && (
-          <button
-            type="button"
-            onClick={() => { setDraft(track.name); setIsEditing(true); }}
-            className="p-1.5 rounded hover:bg-accent"
-          >
-            <Pencil className="h-4 w-4 text-muted-foreground hover:text-foreground dark:hover:text-white/80" />
+        <>
+          <button type="button" className="tve-track-pick" title={track.name} aria-pressed={selected}
+            onClick={() => dispatch({ type: "SELECT_TRACK", trackId: selected ? null : track.id })}
+            onDoubleClick={edit}>
+            <Icon size={14}/>
+            <span className="truncate">{track.name}</span>
           </button>
-        )}
-        {/* Mute toggle */}
-        <button
-          type="button"
-          onClick={() =>
-            dispatch({
-              type: "UPDATE_TRACK",
-              trackId: track.id,
-              patch: { muted: !track.muted },
-            })
-          }
-          className="p-1.5 rounded hover:bg-accent"
-        >
-          {track.muted ? (
-            <VolumeX className="h-4 w-4 text-red-400/80" />
-          ) : (
-            <Volume2 className="h-4 w-4 text-muted-foreground hover:text-foreground dark:hover:text-white/80" />
-          )}
-        </button>
-        {/* Delete track */}
-        <button
-          type="button"
-          onClick={() => dispatch({ type: "DELETE_TRACK", trackId: track.id })}
-          className="p-1.5 rounded hover:bg-accent"
-        >
-          <Trash2 className="h-4 w-4 text-muted-foreground hover:text-red-400/80" />
-        </button>
-      </div>
+          <div className="tve-lane-actions">
+            <TrackSwitches track={track} />
+            <button type="button" className="tve-track-secondary" title={t("renameObject")} disabled={track.locked} onClick={edit}><Pencil/></button>
+            <button type="button" className="tve-track-secondary" title={t("deleteTrack")} disabled={track.locked}
+              onClick={() => occupied ? setConfirming(true) : remove()}><Trash2/></button>
+          </div>
+        </>
+      )}
+      {confirming && <Dialog open onOpenChange={setConfirming}>
+        <DialogContent className="tve-dialog tve-track-confirm">
+          <DialogTitle className="tve-delete-title" title={track.name}>{t("deleteTrack")} · {track.name}</DialogTitle>
+          <DialogDescription>{t("deleteTrackContent")}</DialogDescription>
+          <div>
+            <DialogClose type="button">{t("cancel")}</DialogClose>
+            <button type="button" disabled={track.locked} onClick={remove}>{t("delete")}</button>
+          </div>
+        </DialogContent>
+      </Dialog>}
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Playhead (imperative follow during playback)
-// ---------------------------------------------------------------------------
-
-function Playhead({
-  playheadPx,
-  zoomLevel,
-  playing,
-  height,
-}: {
-  playheadPx: number;
-  zoomLevel: number;
-  playing: boolean;
-  height: number;
-}) {
+// Playhead follows the playback clock without re-rendering every clip.
+function Playhead({ height }: { height: number }) {
+  const { state: { currentFrame, zoomLevel, isPlaying: playing } } = useEditorState();
+  const playheadPx = currentFrame * zoomLevel;
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!playing) return;
     const elm = ref.current;
     if (!elm) return;
+    let previous = -1;
     return subscribePlaybackClock((frame) => {
+      if (frame === previous) return;
+      previous = frame;
       elm.style.left = `${frame * zoomLevel}px`;
+      elm.toggleAttribute("data-start", frame * zoomLevel < 6);
     });
   }, [playing, zoomLevel]);
 
   return (
     <div
       ref={ref}
-      className="absolute top-0 w-px bg-red-500 z-20 pointer-events-none"
+      data-start={playheadPx < 6 || undefined}
+      className="tve-needle absolute top-0 w-px bg-red-500 z-20 pointer-events-none"
       style={{ left: playheadPx, height }}
     >
       <div className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-red-500 rounded-sm rotate-45 shadow-[0_0_8px_rgba(239,68,68,0.4)]" />
@@ -224,25 +239,167 @@ function Playhead({
 // Main Timeline
 // ---------------------------------------------------------------------------
 
-export function Timeline() {
+interface ClipMenuTarget {
+  x: number;
+  y: number;
+  id: string;
+  kind: "element" | "audio" | "group";
+  trigger: HTMLElement;
+}
+
+function ClipMenu({ target, close }: { target: ClipMenuTarget; close: () => void }) {
   const { state, dispatch } = useEditorState();
+  const { config } = state;
+  const canvasBacked = useIsCanvasBacked();
+  const t = useScopedI18n("editor.timeline");
+  const { id, kind, trigger } = target;
+  const menu = useRef<HTMLDivElement>(null);
+  const group = kind === "group" ? config.groups?.find(g => g.id === id) : undefined;
+  const element = kind === "element" ? config.elements.find(el => el.id === id) : undefined;
+  const clip = group ?? element ?? config.audioTracks?.find(audio => audio.id === id);
+  const first = element && config.elements.filter(item => (item.trackId ?? "V1") === (element.trackId ?? "V1"))
+    .sort((a, b) => a.from - b.from)[0];
+  const canSplit = useCanSplitAtPlayhead(state, clip);
+  const locked = config.tracks?.some(track => track.id === clip?.trackId && track.locked);
+  const dismiss = useCallback(() => {
+    const fallback = trigger.closest<HTMLElement>(".tve-lanes");
+    close();
+    // A delete or ungroup operation removes the trigger in the same React update.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        (trigger.isConnected ? trigger : fallback)?.focus({ preventScroll: true });
+      }
+    });
+  }, [close, trigger]);
+
+  useLayoutEffect(() => {
+    const node = menu.current;
+    if (!node) { close(); return; }
+    const position = () => {
+      node.style.left = Math.max(6, Math.min(target.x, window.innerWidth - node.offsetWidth - 6)) + "px";
+      node.style.top = Math.max(6, Math.min(target.y, window.innerHeight - node.offsetHeight - 6)) + "px";
+    };
+    position();
+    node.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
+    const outside = (event: Event) => {
+      if (!node.contains(event.target as Node)) close();
+    };
+    window.addEventListener("resize", position);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      window.removeEventListener("resize", position);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [target, close, clip?.id, locked]);
+
+  const navigate = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    event.stopPropagation();
+    if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      dismiss();
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && ["d", "s", "z"].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+      (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  };
+  if (!clip || locked) return null;
+  const action = (label: string, Icon: typeof Scissors, select: () => void, disabled = false, shortcut?: string) => (
+    <button role="menuitem" type="button" tabIndex={-1} disabled={disabled}
+      onMouseMove={e => { if (document.activeElement !== e.currentTarget) e.currentTarget.focus({ preventScroll: true }); }}
+      onClick={() => { select(); dismiss(); }}>
+      <Icon size={15}/><span>{label}</span>{shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
+    </button>
+  );
+
+  return createPortal(
+    <div ref={menu} className="tve-track-menu tve-clip-menu" role="menu" aria-label={clip.name}
+      onKeyDown={navigate} onContextMenu={event => event.preventDefault()}>
+      {action(t(group ? "splitGroup" : "splitLabel"), Scissors, () => {
+        const atFrame = getSplitFrame(state, clip);
+        if (atFrame === null) return;
+        if (group) dispatch({ type: "SPLIT_GROUP", groupId: id, atFrame });
+        else if (element) dispatch({ type: "SPLIT_ELEMENT", elementId: id, atFrame });
+        else dispatch({ type: "SPLIT_AUDIO_TRACK", trackId: id, atFrame });
+      }, !canSplit, group ? undefined : editorShortcuts.split)}
+      {group && action(t("ungroup"), Ungroup, () => dispatch({ type: "UNGROUP", groupId: id }))}
+      {element && action(t("duplicate"), Copy, () => dispatch({ type: "DUPLICATE_ELEMENT", elementId: id }),
+        false, editorShortcuts.duplicate)}
+      {element && !canvasBacked && <>
+        {action(t("rippleDelete"), BetweenHorizontalEnd, () => dispatch({ type: "RIPPLE_DELETE_ELEMENT", elementId: id }),
+          !rippleDeleteElement(config, id))}
+        {action(t("moveToStart"), SkipBack, () => {
+          if (first) dispatch({ type: "INSERT_ELEMENT_BEFORE", elementId: id, beforeId: first.id });
+        }, !first || !insertElementBefore(config, id, first.id))}
+      </>}
+      <div role="separator"/>
+      {action(t("delete"), Trash2, () => {
+        if (group) {
+          for (const childId of group.childIds) dispatch({ type: "DELETE_ELEMENT", elementId: childId });
+          dispatch({ type: "UNGROUP", groupId: id });
+        } else if (element) dispatch({ type: "DELETE_ELEMENT", elementId: id });
+        else dispatch({ type: "DELETE_AUDIO_TRACK", trackId: id });
+      }, false, group ? undefined : editorShortcuts.delete)}
+    </div>, document.body
+  );
+}
+
+// The cursor and split indicator follow seeks. The clip tree depends only on
+// document, selection, viewport and drag state, not on the current frame.
+function SplitIndicator({ from, duration }: { from: number; duration: number }) {
+  const { state: { currentFrame, zoomLevel } } = useEditorState();
+  if (currentFrame <= from || currentFrame >= from + duration) return null;
+  return (
+    <div
+      className="absolute top-0 bottom-0 w-px pointer-events-none"
+      style={{ left: (currentFrame - from) * zoomLevel, borderLeft: "1px dashed rgba(255,255,255,0.5)" }}
+    />
+  );
+}
+
+type LaneProps = ReturnType<typeof useTimeline> & Pick<EditorState,
+  "config" | "zoomLevel" | "selectedGroupId" | "selectedElementId" | "selectedElementIds" |
+  "selectedAudioTrackId" | "selectedTrackId"
+> & {
+  markersInToolbar: boolean;
+  dispatch: ReturnType<typeof useEditorState>["dispatch"];
+};
+
+export function Timeline({ markersInToolbar = false }: { markersInToolbar?: boolean } = {}) {
+  const { state, dispatch } = useEditorState();
+  const timeline = useTimeline(markersInToolbar);
+  return (
+    <TimelineLanes
+      {...timeline}
+      dispatch={dispatch}
+      markersInToolbar={markersInToolbar}
+      config={state.config}
+      zoomLevel={state.zoomLevel}
+      selectedGroupId={state.selectedGroupId}
+      selectedElementId={state.selectedElementId}
+      selectedElementIds={state.selectedElementIds}
+      selectedAudioTrackId={state.selectedAudioTrackId}
+      selectedTrackId={state.selectedTrackId}
+    />
+  );
+}
+
+const TimelineLanes = memo(function TimelineLanes(state: LaneProps) {
   const canvasBacked = useIsCanvasBacked();
   const t = useScopedI18n("editor");
   const {
-    contentRef,
-    totalFrames,
-    totalWidth,
-    frameToPx,
-    handleScrubStart,
-    handleWheel,
-    isScrubbing,
-    isDragging,
-    insertionFrame,
-    dragPreview,
-    startDrag,
-  } = useTimeline();
-
-  const { config, currentFrame } = state;
+    config, dispatch, markersInToolbar, layout, contentRef, totalWidth,
+    handleScrubStart, handleWheel, isScrubbing, isDragging, insertionFrame, dragPreview, startDrag,
+  } = state;
   const [viewport, setViewport] = useState({ left: 0, width: 0 });
   useEffect(() => {
     const element = contentRef.current;
@@ -261,7 +418,7 @@ export function Timeline() {
   const visibleStart = Math.max(0, viewport.left - VIEWPORT_OVERSCAN_PX);
   const visibleEnd = viewport.left + viewport.width + VIEWPORT_OVERSCAN_PX;
   const inViewport = (from: number, duration: number) => (from + duration) * state.zoomLevel >= visibleStart && from * state.zoomLevel <= visibleEnd;
-  const playheadPx = frameToPx(currentFrame);
+  const laneWidth = Number.isFinite(viewport.width) ? Math.max(totalWidth, viewport.width) : totalWidth;
   // Keep the left label column vertically in sync with the lane scroll.
   const labelsInnerRef = useRef<HTMLDivElement>(null);
   const handleContentScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -272,21 +429,70 @@ export function Timeline() {
   };
   const tracks: Track[] = config.tracks ?? [...DEFAULT_TRACKS];
 
+  // Reveal clips chosen outside the timeline, including virtualized off-screen clips.
+  // Never chase the playhead while the user is scrolling, dragging, or typing.
+  const selection = state.selectedGroupId ?? state.selectedElementId ?? state.selectedAudioTrackId;
+  const previous = useRef({ selection, lane: state.selectedTrackId });
+  useEffect(() => {
+    const area = contentRef.current;
+    const changed = previous.current.selection !== selection;
+    const laneChanged = previous.current.lane !== state.selectedTrackId;
+    previous.current = { selection, lane: state.selectedTrackId };
+    if (!area || (!changed && !laneChanged)) return;
+    const clip = changed && selection
+      ? config.groups?.find(group => group.id === selection)
+        ?? config.elements.find(element => element.id === selection)
+        ?? config.audioTracks?.find(audio => audio.id === selection)
+      : undefined;
+    const lane = clip ? clip.trackId ?? (state.selectedAudioTrackId ? "A1" : "V1") : state.selectedTrackId;
+    const index = tracks.findIndex(track => track.id === lane);
+    if (index >= 0) {
+      const { top, height } = layout.rows[index];
+      if (top - RULER_HEIGHT < area.scrollTop) area.scrollTop = top - RULER_HEIGHT;
+      else if (top + height > area.scrollTop + area.clientHeight) {
+        area.scrollTop = top + height - area.clientHeight;
+      }
+    }
+    if (clip) {
+      const left = clip.from * state.zoomLevel;
+      const right = (clip.from + clip.duration) * state.zoomLevel;
+      if (right <= area.scrollLeft || left >= area.scrollLeft + area.clientWidth) {
+        area.scrollLeft = Math.max(0, left - 32);
+      }
+    }
+  }, [config, contentRef, layout, selection, state.selectedAudioTrackId, state.selectedTrackId, state.zoomLevel, tracks]);
+
   // Build group map for filtering
   const groupedElementIds = buildElementToGroupMap(config.groups);
 
-  // Context menu state
-  const [contextMenu, setContextMenu] = useState<{
-    x: number; y: number; clipId: string; clipKind: "element" | "group" | "audio";
-  } | null>(null);
-
-  // Close context menu on outside click
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, [contextMenu]);
+  const [contextMenu, setContextMenu] = useState<ClipMenuTarget | null>(null);
+  const closeMenu = useCallback(() => setContextMenu(null), []);
+  const menuTrigger = (id: string, kind: ClipMenuTarget["kind"], locked: boolean) => {
+    if (locked) return {};
+    const open = (trigger: HTMLElement, x: number, y: number) => {
+      if (kind === "element") dispatch({ type: "SELECT_ELEMENT", elementId: id });
+      else if (kind === "audio") dispatch({ type: "SELECT_AUDIO_TRACK", trackId: id });
+      else dispatch({ type: "SELECT_GROUP", groupId: id });
+      setContextMenu({ trigger, id, kind, x, y });
+    };
+    return {
+      tabIndex: 0,
+      "aria-haspopup": "menu" as const,
+      "aria-expanded": contextMenu?.id === id,
+      onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+        open(event.currentTarget, event.clientX, event.clientY);
+      },
+      onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const bounds = event.currentTarget.getBoundingClientRect();
+        open(event.currentTarget, bounds.left + 12, bounds.bottom);
+      },
+    };
+  };
 
   // Group ungrouped elements by trackId (skip grouped ones)
   const elementsByTrack = new Map<string, typeof config.elements>();
@@ -321,13 +527,17 @@ export function Timeline() {
     <div className="flex flex-col h-full bg-card/80 backdrop-blur-xl">
       <div className="flex flex-1 min-h-0">
         {/* Label column — horizontally fixed, vertically synced with the lanes */}
-        <div className="w-32 shrink-0 border-r border-border/70 flex flex-col overflow-hidden">
+        <div className="tve-track-labels w-32 shrink-0 border-r border-border/70 flex flex-col overflow-hidden">
           {/* Ruler header placeholder (stays aligned with the sticky ruler) */}
-          <div className="h-5 shrink-0 border-b border-border/70">{!canvasBacked && <TimelineMarkerControls />}</div>
+          <div className="shrink-0 border-b border-border/70" style={{height:RULER_HEIGHT}}>
+            {markersInToolbar ? <AddTrack/> : !canvasBacked && <TimelineMarkerControls />}
+          </div>
           <div className="flex-1 overflow-hidden">
             <div ref={labelsInnerRef} className="will-change-transform">
-              {tracks.map((track) => (
-                <TrackLabel key={track.id} track={track} dispatch={dispatch} />
+              {tracks.map((track, index) => (
+                <TrackLabel key={track.id} track={track} row={layout.rows[index]} dispatch={dispatch}
+                  selected={track.id === state.selectedTrackId}
+                  occupied={elementsByTrack.has(track.id) || groupsByTrack.has(track.id) || audioByTrack.has(track.id)} />
               ))}
             </div>
           </div>
@@ -336,35 +546,35 @@ export function Timeline() {
         {/* Scrollable content area */}
         <div
           ref={contentRef}
-          className="flex-1 overflow-x-auto overflow-y-auto relative select-none"
+          tabIndex={-1}
+          className="tve-lanes flex-1 overflow-x-auto overflow-y-auto relative select-none"
           onScroll={handleContentScroll}
           onWheel={handleWheel}
-          onMouseDown={handleScrubStart}
+          onMouseDown={event => { if (event.button === 0) handleScrubStart(event); }}
           style={{ cursor: isScrubbing || isDragging ? "grabbing" : "crosshair" }}
         >
           <div
             className="relative"
             style={{
-              width: totalWidth,
-              minHeight: RULER_HEIGHT + tracks.length * TRACK_HEIGHT,
+              width: laneWidth,
+              minHeight: layout.totalHeight,
             }}
           >
             {/* Ruler */}
             <MemoTimeRuler
               visibleStart={visibleStart}
               visibleEnd={visibleEnd}
-              totalFrames={totalFrames}
+              markers={!canvasBacked}
+              dragPreview={dragPreview}
               fps={config.fps}
               zoomLevel={state.zoomLevel}
-              totalWidth={totalWidth}
+              totalWidth={laneWidth}
             />
-
-            {!canvasBacked && <TimelineMarkers visibleStart={visibleStart} visibleEnd={visibleEnd} dragPreview={dragPreview} />}
-            {insertionFrame !== null && <div role="separator" aria-label={t("timeline.insertHere")} className="pointer-events-none absolute top-0 z-30 w-0.5 bg-primary" style={{ left: insertionFrame * state.zoomLevel, height: RULER_HEIGHT + tracks.length * TRACK_HEIGHT }} />}
+            {insertionFrame !== null && <div role="separator" aria-label={t("timeline.insertHere")} className="pointer-events-none absolute top-0 z-30 w-0.5 bg-primary" style={{ left: insertionFrame * state.zoomLevel, height: layout.totalHeight }} />}
 
             {/* Render clips per track */}
             {tracks.map((track, trackIndex) => {
-              const top = RULER_HEIGHT + trackIndex * TRACK_HEIGHT;
+              const { top, height, kind } = layout.rows[trackIndex];
 
               // Get clips for this track
               const isAudioTrack = track.type === "audio";
@@ -373,11 +583,11 @@ export function Timeline() {
               const audioClips = audioByTrack.get(track.id) ?? [];
 
               return (
-                <div key={track.id}>
+                <div key={track.id} data-lane-kind={kind} data-track-hidden={!isAudioTrack && track.hidden || undefined}>
                   {/* Track row separator */}
                   <div
                     className="absolute left-0 right-0 border-b border-border/60"
-                    style={{ top: top + TRACK_HEIGHT, height: 0 }}
+                    style={{ top: top + height - 1, height: 0 }}
                   />
 
                   {/* Video element clips */}
@@ -386,26 +596,22 @@ export function Timeline() {
                       const left = (dragPreview?.id === el.id ? dragPreview.from : el.from) * state.zoomLevel;
                       const width = el.duration * state.zoomLevel;
                       const clipW = Math.max(4, width);
-                      const clipH = TRACK_HEIGHT - 8;
-                      const isSelected = state.selectedElementId === el.id;
+                      const clipH = height - 8;
+                      const isSelected = state.selectedElementId === el.id || state.selectedElementIds?.includes(el.id);
                       const color =
                         ELEMENT_TYPE_COLORS[
                           el.type as keyof typeof ELEMENT_TYPE_COLORS
                         ] ?? "#6366f1";
                       const hasMedia = el.type === "video" || el.type === "image";
                       // Whether this video clip carries embedded audio worth visualising
-                      const hasEmbeddedAudio =
-                        el.type === "video" &&
-                        "src" in el &&
-                        !!(el as { src?: string }).src &&
-                        ((el as { volume?: number }).volume ?? 1) > 0;
+                      const hasEmbeddedAudio = el.type === "video" && !!el.src && el.volume > 0;
                       // Split clip height: filmstrip on top, waveform strip at bottom
-                      const WAVEFORM_STRIP_H = hasEmbeddedAudio ? 18 : 0;
-                      const filmstripH = clipH - WAVEFORM_STRIP_H;
+                      const titleH = 20;
+                      const filmstripH = clipH - titleH - 2;
 
                       return (
                         <div
-                          key={el.id}
+                          key={el.id} data-tve-clip={el.type} data-selected={isSelected || undefined} title={el.name}
                           className={`group absolute rounded-[4px] cursor-grab active:cursor-grabbing overflow-hidden ${
                             isSelected ? "ring-2 ring-primary/90 shadow-[0_0_10px_rgba(0,0,0,0.4)]" : "hover:brightness-110"
                           } ${track.locked ? "pointer-events-none opacity-50" : ""}`}
@@ -425,18 +631,14 @@ export function Timeline() {
                             e.stopPropagation();
                             dispatch({
                               type: "SELECT_ELEMENT",
-                              elementId: el.id,
+                              elementId: el.id, additive: !canvasBacked && (e.ctrlKey || e.metaKey || e.shiftKey),
                             });
                           }}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            dispatch({ type: "SELECT_ELEMENT", elementId: el.id });
-                            setContextMenu({ x: e.clientX, y: e.clientY, clipId: el.id, clipKind: "element" });
-                          }}
+                          {...menuTrigger(el.id, "element", track.locked)}
                           onMouseDown={(e) => {
                             if (e.button !== 0 || track.locked) return;
                             e.stopPropagation();
+                            if (e.metaKey || e.ctrlKey || e.shiftKey) return;
                             startDrag(
                               "move",
                               el.id,
@@ -451,16 +653,18 @@ export function Timeline() {
                           {/* ── Thumbnail / filmstrip layer (video + image) ── */}
                           {hasMedia && (
                             <div
-                              className="absolute inset-x-0 top-0 overflow-hidden"
-                              style={{ height: filmstripH }}
+                              className="tve-filmstrip absolute inset-x-0 overflow-hidden"
+                              style={{ top: titleH, height: filmstripH }}
                             >
                               <MemoClipThumbnails
-                                elementType={el.type as "video" | "image"}
-                                src={"src" in el ? (el as { src: string }).src : ""}
+                                elementType={el.type}
+                                src={el.src}
                                 clipWidth={clipW}
-                                clipHeight={filmstripH}
+                                // Video thumbnails include two 6px perforation strips. Crop those
+                                // strips in the filmstrip viewport to leave room for the title.
+                                clipHeight={el.type === "video" ? filmstripH + 12 : filmstripH}
                                 fps={config.fps}
-                                trimStart={"trimStart" in el ? (el as { trimStart?: number }).trimStart : 0}
+                                trimStart={el.type === "video" ? el.trimStart : 0}
                                 durationFrames={el.duration}
                               />
                             </div>
@@ -469,15 +673,10 @@ export function Timeline() {
                           {/* ── Embedded audio waveform strip (video clips only) ── */}
                           {hasEmbeddedAudio && (
                             <div
-                              className="absolute inset-x-0 bottom-0 overflow-hidden"
-                              style={{
-                                height: WAVEFORM_STRIP_H,
-                                background: "rgba(0,0,0,0.45)",
-                                borderTop: "1px solid rgba(255,255,255,0.06)",
-                              }}
+                              className="tve-embedded-wave"
                             >
                               <MemoAudioWaveformViz
-                                src={(el as { src: string }).src}
+                                src={el.src}
                                 clipId={el.id}
                                 color="#5eead4"
                               />
@@ -493,7 +692,7 @@ export function Timeline() {
                                 background: `linear-gradient(to right, ${color}20, ${color}80)`,
                                 borderRight: `1px dashed ${color}60`,
                               }}
-                              title={`Enter: ${el.enter.type} (${el.enter.duration}f)`}
+                              title={t("timeline.enterAnimation") + " · " + el.enter.duration + t("timeline.unitFrame")}
                             />
                           )}
                           {/* Exit animation gradient marker */}
@@ -505,7 +704,7 @@ export function Timeline() {
                                 background: `linear-gradient(to left, ${color}20, ${color}80)`,
                                 borderLeft: `1px dashed ${color}60`,
                               }}
-                              title={`Exit: ${el.exit.type} (${el.exit.duration}f)`}
+                              title={t("timeline.exitAnimation") + " · " + el.exit.duration + t("timeline.unitFrame")}
                             />
                           )}
                           {/* Transition diamond marker */}
@@ -515,7 +714,7 @@ export function Timeline() {
                               style={{
                                 width: Math.max(6, el.transition.duration * state.zoomLevel),
                               }}
-                              title={`Transition: ${el.transition.type} (${el.transition.duration}f)`}
+                              title={t("timeline.transitionAtCut") + " · " + el.transition.duration + t("timeline.unitFrame")}
                             >
                               <div
                                 className="absolute inset-0 opacity-40"
@@ -527,24 +726,9 @@ export function Timeline() {
                             </div>
                           )}
                           {/* Split preview line */}
-                          {isSelected && currentFrame > el.from && currentFrame < el.from + el.duration && (
-                            <div
-                              className="absolute top-0 bottom-0 w-px pointer-events-none"
-                              style={{
-                                left: (currentFrame - el.from) * state.zoomLevel,
-                                borderLeft: "1px dashed rgba(255,255,255,0.5)",
-                              }}
-                            />
-                          )}
-                          {/* Clip name — dark pill for readability over thumbnails */}
-                          <span
-                            className="absolute top-1 left-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-white/80 truncate max-w-[80%] pointer-events-none"
-                            style={{
-                              background: hasMedia ? "rgba(0,0,0,0.55)" : "transparent",
-                              backdropFilter: hasMedia ? "blur(4px)" : "none",
-                            }}
-                          >
-                            {el.name}
+                          {isSelected && <SplitIndicator from={el.from} duration={el.duration} />}
+                          <span className="tve-clip-title">
+                            <LayerIcon item={el}/><span className="truncate">{el.name}</span>
                           </span>
                           {/* Component type badge — shows componentId */}
                           {el.type === "component" && (
@@ -602,7 +786,7 @@ export function Timeline() {
                   {!isAudioTrack && !canvasBacked && [...videoClips].sort((a, b) => a.from - b.from).map((after, index, sorted) => {
                     const before = sorted[index - 1];
                     if (!before || Math.abs(before.from + before.duration - after.from) >= 1 || !inViewport(after.from, 0)) return null;
-                    return <TimelineTransitionMenu key={`transition-${after.id}`} before={before} after={after} top={top} zoom={state.zoomLevel} locked={track.locked} />;
+                    return <TimelineTransitionMenu key={`transition-${after.id}`} before={before} after={after} top={top + height / 2 - 10} zoom={state.zoomLevel} locked={track.locked} />;
                   })}
 
                   {/* Group clips (purple) */}
@@ -614,7 +798,7 @@ export function Timeline() {
 
                       return (
                         <div
-                          key={g.id}
+                          key={g.id} data-tve-clip="group" data-selected={isSelected || undefined} title={g.name}
                           className={`group absolute rounded-[4px] cursor-grab active:cursor-grabbing hover:brightness-110 ${
                             isSelected ? "ring-2 ring-primary/90 shadow-[0_0_8px_rgba(0,0,0,0.15)] dark:shadow-[0_0_8px_rgba(255,255,255,0.3)]" : ""
                           } ${track.locked ? "pointer-events-none opacity-50" : ""}`}
@@ -622,7 +806,7 @@ export function Timeline() {
                             top: top + 4,
                             left,
                             width: Math.max(4, width),
-                            height: TRACK_HEIGHT - 8,
+                            height: height - 8,
                             background: `linear-gradient(to right, ${GROUP_CLIP_COLOR}cc, ${GROUP_CLIP_COLOR}99)`,
                             border: `1px solid ${GROUP_CLIP_COLOR}33`,
                           }}
@@ -630,12 +814,7 @@ export function Timeline() {
                             e.stopPropagation();
                             dispatch({ type: "SELECT_GROUP", groupId: g.id });
                           }}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            dispatch({ type: "SELECT_GROUP", groupId: g.id });
-                            setContextMenu({ x: e.clientX, y: e.clientY, clipId: g.id, clipKind: "group" });
-                          }}
+                          {...menuTrigger(g.id, "group", track.locked)}
                           onMouseDown={(e) => {
                             if (e.button !== 0 || track.locked) return;
                             e.stopPropagation();
@@ -665,18 +844,10 @@ export function Timeline() {
                             />
                           )}
                           {/* Split preview line */}
-                          {isSelected && currentFrame > g.from && currentFrame < g.from + g.duration && (
-                            <div
-                              className="absolute top-0 bottom-0 w-px pointer-events-none"
-                              style={{
-                                left: (currentFrame - g.from) * state.zoomLevel,
-                                borderLeft: "1px dashed rgba(255,255,255,0.5)",
-                              }}
-                            />
-                          )}
+                          {isSelected && <SplitIndicator from={g.from} duration={g.duration} />}
                           {/* Group name + child count badge */}
-                          <span className="absolute inset-0 px-1.5 flex items-center gap-1 text-[11px] text-white/70 truncate pointer-events-none">
-                            {g.name}
+                          <span className="tve-clip-title">
+                            <LayerIcon item={g}/><span className="truncate">{g.name}</span>
                             <span className="inline-flex items-center justify-center h-3.5 min-w-[14px] px-0.5 rounded-full bg-accent text-[9px] text-muted-foreground font-medium">
                               {g.childIds.length}
                             </span>
@@ -711,14 +882,14 @@ export function Timeline() {
                       const left = (dragPreview?.id === at.id ? dragPreview.from : at.from) * state.zoomLevel;
                       const width = at.duration * state.zoomLevel;
                       const clipW = Math.max(4, width);
-                      const clipH = TRACK_HEIGHT - 8;
+                      const clipH = height - 8;
                       const isSelected = state.selectedAudioTrackId === at.id;
                       const fadeInRatio = at.fadeIn > 0 ? at.fadeIn / at.duration : 0;
                       const fadeOutRatio = at.fadeOut > 0 ? at.fadeOut / at.duration : 0;
 
                       return (
                         <div
-                          key={at.id}
+                          key={at.id} data-tve-clip="audio" data-selected={isSelected || undefined} title={at.name}
                           className={`group absolute rounded-[4px] cursor-grab active:cursor-grabbing overflow-hidden ${
                             isSelected ? "ring-2 ring-primary/90 shadow-[0_0_10px_rgba(0,0,0,0.4)]" : "hover:brightness-110"
                           } ${track.locked ? "pointer-events-none opacity-50" : ""}`}
@@ -727,7 +898,7 @@ export function Timeline() {
                             left,
                             width: clipW,
                             height: clipH,
-                            background: "rgba(18,12,40,0.95)",
+                            background: "#214a46",
                             border: `1px solid ${AUDIO_TRACK_COLOR}40`,
                           }}
                           onClick={(e) => {
@@ -737,12 +908,7 @@ export function Timeline() {
                               trackId: at.id,
                             });
                           }}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            dispatch({ type: "SELECT_AUDIO_TRACK", trackId: at.id });
-                            setContextMenu({ x: e.clientX, y: e.clientY, clipId: at.id, clipKind: "audio" });
-                          }}
+                          {...menuTrigger(at.id, "audio", track.locked)}
                           onMouseDown={(e) => {
                             if (e.button !== 0 || track.locked) return;
                             e.stopPropagation();
@@ -757,21 +923,17 @@ export function Timeline() {
                             );
                           }}
                         >
-                          {/* ── Waveform layer ── */}
-                          <MemoAudioWaveformViz
-                            src={at.src}
-                            clipId={at.id}
-                            color={AUDIO_TRACK_COLOR}
-                            fadeInRatio={fadeInRatio}
-                            fadeOutRatio={fadeOutRatio}
-                          />
-
-                          {/* Clip name pill */}
-                          <span
-                            className="absolute top-1 left-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-white/80 truncate max-w-[80%] pointer-events-none"
-                            style={{ background: "rgba(0,0,0,0.5)", backdropFilter: "blur(4px)" }}
-                          >
-                            {at.name}
+                          <div className="tve-track-wave">
+                            {at.src && <MemoAudioWaveformViz
+                              src={at.src}
+                              clipId={at.id}
+                              color={AUDIO_TRACK_COLOR}
+                              fadeInRatio={fadeInRatio}
+                              fadeOutRatio={fadeOutRatio}
+                            />}
+                          </div>
+                          <span className="tve-clip-title">
+                            <LayerIcon item={at}/><span className="truncate">{at.name}</span>
                           </span>
                           {/* Left resize handle */}
                           {!track.locked && (
@@ -819,171 +981,12 @@ export function Timeline() {
             {/* Playhead — follows the transient playback clock imperatively
                 while playing (no React re-render per frame), the React scrub
                 position when paused. */}
-            <Playhead
-              playheadPx={playheadPx}
-              zoomLevel={state.zoomLevel}
-              playing={state.isPlaying}
-              height={RULER_HEIGHT + tracks.length * TRACK_HEIGHT}
-            />
+            <Playhead height={layout.totalHeight} />
           </div>
         </div>
       </div>
 
-      {/* Context menu */}
-      {contextMenu && createPortal((() => {
-        if (contextMenu.clipKind === "group") {
-          const g = (config.groups ?? []).find((g) => g.id === contextMenu.clipId);
-          const canSplit = g ? currentFrame > g.from && currentFrame < g.from + g.duration : false;
-          return (
-            <div
-              className="fixed z-50 min-w-[160px] rounded-lg border border-border bg-popover backdrop-blur-md shadow-xl py-1"
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                disabled={!canSplit}
-                className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-foreground/90 hover:bg-accent disabled:opacity-30 disabled:pointer-events-none"
-                onClick={() => {
-                  dispatch({ type: "SPLIT_GROUP", groupId: contextMenu.clipId, atFrame: currentFrame });
-                  setContextMenu(null);
-                }}
-              >
-                <Scissors className="h-3 w-3" />
-                {t("timeline.splitGroup")}
-              </button>
-              <button
-                type="button"
-                className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-foreground/90 hover:bg-accent"
-                onClick={() => {
-                  dispatch({ type: "UNGROUP", groupId: contextMenu.clipId });
-                  setContextMenu(null);
-                }}
-              >
-                <Ungroup className="h-3 w-3" />
-                {t("timeline.ungroup")}
-              </button>
-              <div className="my-1 border-t border-border" />
-              <button
-                type="button"
-                className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-red-400/80 hover:bg-accent"
-                onClick={() => {
-                  // Delete all child elements + the group
-                  if (g) {
-                    for (const cid of g.childIds) {
-                      dispatch({ type: "DELETE_ELEMENT", elementId: cid });
-                    }
-                  }
-                  dispatch({ type: "UNGROUP", groupId: contextMenu.clipId });
-                  setContextMenu(null);
-                }}
-              >
-                <Trash2 className="h-3 w-3" />
-                {t("timeline.delete")}
-              </button>
-            </div>
-          );
-        }
-
-        if (contextMenu.clipKind === "audio") {
-          const at = (config.audioTracks ?? []).find((a) => a.id === contextMenu.clipId);
-          const canSplitAudio = at ? currentFrame > at.from && currentFrame < at.from + at.duration : false;
-          return (
-            <div
-              className="fixed z-50 min-w-[160px] rounded-lg border border-border bg-popover backdrop-blur-md shadow-xl py-1"
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                disabled={!canSplitAudio}
-                className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-foreground/90 hover:bg-accent disabled:opacity-30 disabled:pointer-events-none"
-                onClick={() => {
-                  dispatch({ type: "SPLIT_AUDIO_TRACK", trackId: contextMenu.clipId, atFrame: currentFrame });
-                  setContextMenu(null);
-                }}
-              >
-                <Scissors className="h-3 w-3" />
-                {t("timeline.splitAtPlayhead")}
-                <span className="ml-auto text-[10px] text-muted-foreground/70">S</span>
-              </button>
-              <div className="my-1 border-t border-border" />
-              <button
-                type="button"
-                className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-red-400/80 hover:bg-accent"
-                onClick={() => {
-                  dispatch({ type: "DELETE_AUDIO_TRACK", trackId: contextMenu.clipId });
-                  setContextMenu(null);
-                }}
-              >
-                <Trash2 className="h-3 w-3" />
-                {t("timeline.delete")}
-                <span className="ml-auto text-[10px] text-muted-foreground/70">{"\u232b"}</span>
-              </button>
-            </div>
-          );
-        }
-
-        const el = config.elements.find((e) => e.id === contextMenu.clipId);
-        const canSplit = el ? currentFrame > el.from && currentFrame < el.from + el.duration : false;
-        const first = el && config.elements.filter((item) => (item.trackId ?? "V1") === (el.trackId ?? "V1")).sort((left, right) => left.from - right.from)[0];
-        return (
-          <div
-            className="fixed z-50 min-w-[160px] rounded-lg border border-border bg-popover backdrop-blur-md shadow-xl py-1"
-            style={{ left: contextMenu.x, top: contextMenu.y }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              disabled={!canSplit}
-              className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-foreground/90 hover:bg-accent disabled:opacity-30 disabled:pointer-events-none"
-              onClick={() => {
-                dispatch({ type: "SPLIT_ELEMENT", elementId: contextMenu.clipId, atFrame: currentFrame });
-                setContextMenu(null);
-              }}
-            >
-              <Scissors className="h-3 w-3" />
-              {t("timeline.splitAtPlayhead")}
-              <span className="ml-auto text-[10px] text-muted-foreground/70">S</span>
-            </button>
-            <button
-              type="button"
-              className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-foreground/90 hover:bg-accent"
-              onClick={() => {
-                dispatch({ type: "DUPLICATE_ELEMENT", elementId: contextMenu.clipId });
-                setContextMenu(null);
-              }}
-            >
-              <Copy className="h-3 w-3" />
-              {t("timeline.duplicate")}
-              <span className="ml-auto text-[10px] text-muted-foreground/70">{"\u2318"}D</span>
-            </button>
-            {!canvasBacked && el && (
-              <>
-                <button type="button" disabled={!rippleDeleteElement(config, el.id)} className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-foreground/90 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30" onClick={() => { dispatch({ type: "RIPPLE_DELETE_ELEMENT", elementId: el.id }); setContextMenu(null); }}>
-                  {t("timeline.rippleDelete")}
-                </button>
-                <button type="button" disabled={!first || !insertElementBefore(config, el.id, first.id)} className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-foreground/90 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30" onClick={() => { if (first) dispatch({ type: "INSERT_ELEMENT_BEFORE", elementId: el.id, beforeId: first.id }); setContextMenu(null); }}>
-                  {t("timeline.moveToStart")}
-                </button>
-              </>
-            )}
-            <div className="my-1 border-t border-border" />
-            <button
-              type="button"
-              className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-red-400/80 hover:bg-accent"
-              onClick={() => {
-                dispatch({ type: "DELETE_ELEMENT", elementId: contextMenu.clipId });
-                setContextMenu(null);
-              }}
-            >
-              <Trash2 className="h-3 w-3" />
-              {t("timeline.delete")}
-              <span className="ml-auto text-[10px] text-muted-foreground/70">{"\u232b"}</span>
-            </button>
-          </div>
-        );
-      })(), document.body)}
+      {contextMenu && <ClipMenu target={contextMenu} close={closeMenu} />}
     </div>
   );
-}
+});

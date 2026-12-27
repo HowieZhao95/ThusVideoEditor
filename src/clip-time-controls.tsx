@@ -1,4 +1,5 @@
 "use client";
+import { Parameter } from "./ui/parameter";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Camera } from "lucide-react";
 import { useEditorState } from "./hooks/useEditorState";
@@ -24,6 +25,8 @@ export function ClipTimeControls({ element }: { element: VideoElement }) {
   const host = useContext(ClipMediaHostContext),
     t = useVideoEditorI18n();
   const [seconds, setSeconds] = useState(2);
+  const fps = state.config.fps;
+  const duration = Math.max(1, Math.round(seconds * fps));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const job = useRef<AbortController | null>(null);
@@ -58,7 +61,7 @@ export function ClipTimeControls({ element }: { element: VideoElement }) {
       expectedSrc: element.src,
       id: crypto.randomUUID(),
       name: t("freezeFrame"),
-      duration: Math.max(1, Math.round(seconds * state.config.fps)),
+      duration,
     };
     if (
       insertFreezeFrame(state.config, { ...edit, image: element.src }) ===
@@ -94,33 +97,31 @@ export function ClipTimeControls({ element }: { element: VideoElement }) {
   };
   return (
     <div className="grid gap-1.5 px-3 py-2 text-xs">
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={!host.upload || busy}
-          className="inline-flex h-7 items-center gap-1.5 rounded border border-border-strong px-2 hover:bg-accent focus-visible:bg-accent disabled:opacity-45"
-          onClick={capture}
-        >
-          <Camera size={13} />
-          {t("freezeFrame")}
-        </button>
-        <label className="inline-flex items-center gap-1 text-surface-muted-foreground">
-          <input
-            aria-label={t("freezeSeconds")}
-            className="h-7 w-14 rounded border border-border-strong bg-surface-raised px-1 text-right"
-            type="number"
-            value={seconds}
-            min={1 / state.config.fps}
-            max={600}
-            step={0.1}
-            onChange={(event) => {
-              const n = event.currentTarget.valueAsNumber;
-              if (n > 0 && n <= 600) setSeconds(n);
-            }}
+      <div className="tve-row">
+        <span>{t("freezeSeconds")}</span>
+        <div>
+          <Parameter
+            label={t("freezeSeconds")}
+            min={1}
+            max={Math.round(10 * fps)}
+            exactMax={Math.round(600 * fps)}
+            value={duration}
+            fps={fps}
+            disabled={busy}
+            reset={Math.round(2 * fps)}
+            onChange={(frames) => setSeconds(frames / fps)}
           />
-          {t("seconds")}
-        </label>
+        </div>
       </div>
+      <button
+        type="button"
+        disabled={!host.upload || busy}
+        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-surface-raised px-2 hover:bg-accent focus-visible:bg-accent disabled:opacity-45"
+        onClick={capture}
+      >
+        <Camera size={13} />
+        {t("freezeFrame")}
+      </button>
       {message && <output className="text-destructive">{message}</output>}
     </div>
   );

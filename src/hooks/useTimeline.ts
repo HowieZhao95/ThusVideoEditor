@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, useEffect, type RefObject } from "react";
+import { useCallback, useRef, useState, useEffect, useMemo, type RefObject } from "react";
 import { insertElementBefore } from "../lib/timeline-document-edits";
 import { cachedSourceVideoDuration } from "../lib/source-frame-seek";
 import { useIsCanvasBacked } from "./useEditorState";
@@ -14,10 +14,42 @@ import {
   buildElementToGroupMap,
   DEFAULT_TRACKS,
   TRACK_HEIGHT,
+  RULER_HEIGHT,
+  type VideoStudioConfig,
   type ClipLike,
 } from "../types";
 
+// Measure document lanes, not the transient drag preview. A clip dragged over a
+// text lane must not resize the destination while the pointer is still moving.
+function measureTimeline(config: VideoStudioConfig, adaptive: boolean) {
+  const kinds = new Map<string, "text" | "shape" | "media">();
+  if (adaptive) {
+    const grouped = buildElementToGroupMap(config.groups);
+    for (const element of config.elements) {
+      if (grouped.has(element.id)) continue;
+      const lane = element.trackId ?? "V1";
+      const current = kinds.get(lane);
+      if (current === "media") continue;
+      if (element.type === "text") kinds.set(lane, "text");
+      else if (element.type === "shape") kinds.set(lane, current ?? "shape");
+      else kinds.set(lane, "media");
+    }
+    for (const group of config.groups ?? []) kinds.set(group.trackId ?? "V1", "media");
+  }
+
+  let totalHeight = RULER_HEIGHT;
+  const rows = (config.tracks ?? DEFAULT_TRACKS).map(track => {
+    const kind = track.type === "audio" ? "audio" : kinds.get(track.id) ?? "media";
+    const height = kind === "text" || kind === "shape" ? 40 : TRACK_HEIGHT;
+    const top = totalHeight;
+    totalHeight += height;
+    return { top, height, kind };
+  });
+  return { rows, totalHeight };
+}
+
 export interface UseTimelineReturn {
+  layout: ReturnType<typeof measureTimeline>;
   contentRef: RefObject<HTMLDivElement | null>;
   totalFrames: number;
   totalWidth: number;
@@ -40,8 +72,9 @@ export interface UseTimelineReturn {
   ) => void;
 }
 
-export function useTimeline(): UseTimelineReturn {
+export function useTimeline(adaptive = false): UseTimelineReturn {
   const { state, dispatch } = useEditorState();
+  const layout = useMemo(() => measureTimeline(state.config, adaptive), [state.config, adaptive]);
   const canvasBacked = useIsCanvasBacked();
   const contentRef = useRef<HTMLDivElement>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
@@ -65,7 +98,7 @@ export function useTimeline(): UseTimelineReturn {
     sourcePlaybackRate: number;
   } | null>(null);
 
-  const totalFrames = calculateTotalFrames(state.config);
+  const totalFrames = useMemo(() => calculateTotalFrames(state.config), [state.config]);
   const { zoomLevel } = state;
   const totalWidth = totalFrames * zoomLevel;
 
@@ -254,9 +287,15 @@ export function useTimeline(): UseTimelineReturn {
           const rawFrom = Math.max(0, drag.startFrom + deltaFrames);
 
           // Vertical: cross-track movement
-          const deltaY = e.clientY - drag.startY;
-          const trackOffset = Math.round(deltaY / TRACK_HEIGHT);
-          const rawTargetIndex = drag.startTrackIndex + trackOffset;
+          const host = contentRef.current;
+          let rawTargetIndex: number;
+          if (adaptive && host) {
+            const y = e.clientY - host.getBoundingClientRect().top + host.scrollTop;
+            const row = layout.rows.findIndex(row => y < row.top + row.height);
+            rawTargetIndex = row < 0 ? tracks.length - 1 : row;
+          } else {
+            rawTargetIndex = drag.startTrackIndex + Math.round((e.clientY - drag.startY) / TRACK_HEIGHT);
+          }
 
           // Find nearest track of correct type
           const allowedType = drag.clipKind === "audio" ? "audio" as const : "video" as const;
@@ -433,9 +472,10 @@ export function useTimeline(): UseTimelineReturn {
   // they are read via dragStateRef to prevent tearing down window listeners on every
   // playhead frame change during drag.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDragging, zoomLevel, dispatch, buildClipArray]);
+  }, [isDragging, zoomLevel, dispatch, buildClipArray, adaptive, layout]);
 
   return {
+    layout,
     contentRef,
     totalFrames,
     totalWidth,

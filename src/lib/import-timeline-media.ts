@@ -1,3 +1,4 @@
+import { uniqueName } from "./editor-names";
 import {
   DEFAULT_TRACKS,
   AudioTrackSchema,
@@ -30,13 +31,21 @@ export async function readTimelineMedia(
   }
   const { Input, BlobSource, ALL_FORMATS } = await import("mediabunny");
   signal.throwIfAborted();
-  const input = new Input({
-    source: new BlobSource(file),
-    formats: ALL_FORMATS,
-  });
-  const abort = () => input.dispose();
-  signal.addEventListener("abort", abort, { once: true });
+  const source = new BlobSource(file).ref();
+  const input = new Input({ source, formats: ALL_FORMATS });
+  let identified = false;
+  const dispose = () => {
+    if (source.freed) return;
+    // Mediabunny 1.45 rethrows a rejected format probe from Input.dispose().
+    // Until the probe succeeds there is only a source to release.
+    if (identified) input.dispose();
+    else source.free();
+  };
+  signal.addEventListener("abort", dispose, { once: true });
   try {
+    await input.getFormat();
+    identified = true;
+    signal.throwIfAborted();
     const video = await input.getPrimaryVideoTrack();
     const track = video ?? (await input.getPrimaryAudioTrack());
     if (!track) throw new Error("VIDEO_IMPORT_UNSUPPORTED");
@@ -50,8 +59,8 @@ export async function readTimelineMedia(
       throw new Error("VIDEO_IMPORT_DURATION_UNAVAILABLE");
     return { kind: video ? "video" : "audio", seconds };
   } finally {
-    signal.removeEventListener("abort", abort);
-    input.dispose();
+    signal.removeEventListener("abort", dispose);
+    dispose();
   }
 }
 
@@ -95,7 +104,7 @@ export function appendTimelineMedia(
     const duration = Math.max(1, Math.round(item.seconds * config.fps));
     const common = {
       id: item.id,
-      name: item.name,
+      name: uniqueName(item.name, [...elements, ...audioTracks].map(clip => clip.name)),
       src: item.src,
       from,
       duration,
@@ -106,6 +115,7 @@ export function appendTimelineMedia(
       elements.push(
         ElementSchema.parse({
           ...common,
+          autoName: true,
           type: item.kind,
           width: config.width,
           height: config.height,

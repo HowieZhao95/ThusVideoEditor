@@ -44,13 +44,7 @@ export function computeVideoDimensions(
   aspect: VideoAspectRatio
 ): { width: number; height: number } {
   const short = RESOLUTION_SHORT_EDGE[resolution];
-  const ratio = ASPECT_RATIO_VALUE[aspect];
-  if (ratio >= 1) {
-    // Landscape / square: height is the short edge.
-    return { width: toEven(short * ratio), height: short };
-  }
-  // Portrait: width is the short edge.
-  return { width: short, height: toEven(short / ratio) };
+  return dimensionsForAspect(short,short,aspect);
 }
 
 /** Best-match resolution tier from a pixel size (by short edge). */
@@ -82,4 +76,12 @@ export function deriveVideoAspectRatio(width: number, height: number): VideoAspe
     }
   }
   return best;
+}
+
+/** Switching aspect ratio must preserve non-preset sizes, including 720p projects. */
+export function dimensionsForAspect(width: number, height: number, aspect: VideoAspectRatio) {
+  const short = Math.min(width, height);
+  const ratio = ASPECT_RATIO_VALUE[aspect];
+  return ratio >= 1 ? { width: toEven(short * ratio), height: toEven(short) }
+    : { width: toEven(short), height: toEven(short / ratio) };
 }

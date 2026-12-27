@@ -323,6 +323,7 @@ export function switchMulticam(
     sourceCrop: next.clip.sourceCrop,
     objectFit: next.clip.objectFit,
     effects: next.clip.effects,
+    colorGrade: next.clip.colorGrade,
     preservePitch: next.clip.preservePitch,
     loop: next.clip.loop,
     retimeSource: next.clip.retimeSource,

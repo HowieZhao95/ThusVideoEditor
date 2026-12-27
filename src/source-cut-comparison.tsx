@@ -1,4 +1,5 @@
 "use client";
+import { Parameter } from "./ui/parameter";
 
 import { useScopedI18n as useScopedI18nBase } from "./i18n";
 import { useEffect, useRef, useState } from "react";
@@ -193,26 +194,23 @@ export function SourceCutComparison() {
             />
           </div>
           {comparison.overlay && (
-            <label>
-              {t("timeline.compareOpacity")}
-              <input
-                aria-label={t("timeline.compareOpacity")}
-                max={1}
+            <div className="grid gap-1">
+              <span className="text-muted-foreground">{t("timeline.compareOpacity")}</span>
+              <Parameter
+                label={t("timeline.compareOpacity")}
                 min={0}
-                onChange={(event) =>
+                max={100}
+                unit="%"
+                reset={50}
+                value={Math.round(comparison.opacity * 100)}
+                onChange={(v) =>
                   dispatch({
                     type: "SET_CUT_COMPARISON",
-                    comparison: {
-                      ...comparison,
-                      opacity: Number(event.target.value),
-                    },
+                    comparison: { ...comparison, opacity: v / 100 },
                   })
                 }
-                step={0.05}
-                type="range"
-                value={comparison.opacity}
               />
-            </label>
+            </div>
           )}
           <div className="flex flex-wrap gap-1">
             <button

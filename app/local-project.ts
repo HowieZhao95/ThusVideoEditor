@@ -50,11 +50,13 @@ export class LocalProject {
   private revision: number;
   private history: VideoStudioConfig[];
   private position = 0;
+  private pending?: SavedProject;
   private lastWrite: Promise<void> = Promise.resolve();
   private listeners = new Set<() => void>();
   private urls = new Map<string, string>();
   private paths = new Map<string, string>();
   private assets = new Map<string, Asset>();
+  private files?: { name: string; src: string; file: File }[];
   private closed = false;
 
   constructor(private db: IDBDatabase, initial: SavedProject | undefined, assets: Asset[], title: string) {
@@ -97,6 +99,12 @@ export class LocalProject {
     return url;
   };
 
+  /** Include unused imports so removing a clip does not remove its source from the bin. */
+  mediaFiles = () => this.files ??= Array.from(this.assets.values(), asset => ({
+    name: asset.name, src: this.resolve(asset.path),
+    file: asset.blob instanceof File ? asset.blob : new File([asset.blob], asset.name, { type: asset.type }),
+  }));
+
   importFile = async (file: File, signal?: AbortSignal) => {
     signal?.throwIfAborted();
     const extension = file.name.match(/\.[a-z0-9]{1,8}$/i)?.[0].toLowerCase() ?? "";
@@ -110,6 +118,7 @@ export class LocalProject {
       tx.objectStore("assets").put(asset);
       await done;
       this.assets.set(path, asset);
+      this.files = undefined;
       return path;
     } finally { signal?.removeEventListener("abort", abort); }
   };
@@ -131,14 +140,26 @@ export class LocalProject {
     this.config = config;
     this.status = "saving";
     const expected = this.revision++;
+    // While the revision check is outstanding, the open transaction can still
+    // commit the newest snapshot. Each edit keeps its own undo step and revision.
+    if (this.pending) {
+      this.pending.revision = this.revision;
+      this.pending.config = config;
+      this.emit();
+      return;
+    }
+    const batch = this.pending = { revision: this.revision, config };
     const tx = this.db.transaction("project", "readwrite");
     const store = tx.objectStore("project");
     const previous = store.get("current");
     let conflict = false;
     this.lastWrite = committed(tx).then(() => {
-      if (this.revision === expected + 1) this.status = "saved";
-      this.emit();
+      if (this.revision === batch.revision) {
+        this.status = "saved";
+        this.emit();
+      }
     }, (error: unknown) => {
+      if (this.pending === batch) this.pending = undefined;
       this.status = conflict || this.status === "conflict" ? "conflict" : "failed";
       this.emit();
       throw error;
@@ -146,11 +167,14 @@ export class LocalProject {
     // Save status is surfaced through the UI, even when nobody awaits saved().
     void this.lastWrite.catch(() => {});
     previous.onsuccess = () => {
-      if ((previous.result?.revision ?? 0) !== expected) {
+      this.pending = undefined;
+      if (this.status === "failed" || this.status === "conflict") {
+        tx.abort();
+      } else if ((previous.result?.revision ?? 0) !== expected) {
         conflict = true;
         tx.abort();
       } else {
-        store.put({ revision: expected + 1, config }, "current");
+        store.put(batch, "current");
       }
     };
     this.emit();
@@ -160,6 +184,7 @@ export class LocalProject {
     this.closed = true;
     this.db.close();
     for (const url of this.urls.values()) URL.revokeObjectURL(url.split("#")[0]);
+    this.files = undefined;
     this.urls.clear();
     this.paths.clear();
     this.listeners.clear();

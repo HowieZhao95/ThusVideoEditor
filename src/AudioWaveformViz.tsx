@@ -69,35 +69,55 @@ function generateSimulatedWaveform(seed: string, count = 400): number[] {
 // Decode a real audio src into amplitude samples
 async function decodeAudioWaveform(src: string, signal: AbortSignal, count = 400): Promise<number[]> {
   const { Input, UrlSource, AudioSampleSink, ALL_FORMATS } = await import("mediabunny");
-  const lifetime = new AbortController();
-  const combinedSignal = AbortSignal.any([signal, lifetime.signal]);
   const url = new URL(corsMediaUrl(src), window.location.href);
-  const initial = await fetch(url, { headers: { Range: "bytes=0-" }, signal: combinedSignal });
-  const size = Number(initial.headers.get("content-length"));
-  if (!initial.ok || (initial.status !== 206 && (!size || size > 8 * 1024 * 1024))) {
-    await initial.body?.cancel();
-    throw new Error("Range requests unavailable for waveform source");
-  }
-  // A small 200 response is safe to consume as the complete first range. Give
-  // UrlSource an explicit range so it does not switch to its unbounded fallback.
-  let firstResponse: Response | undefined = initial.status === 206 ? initial : new Response(initial.body, {
-    status: 206,
-    headers: { "content-length": String(size), "content-range": `bytes 0-${size - 1}/${size}` },
-  });
-  const input = new Input({ source: new UrlSource(url, { maxCacheSize: 8 * 1024 * 1024, parallelism: 1, getRetryDelay: () => null, fetchFn: (request, init) => {
-    if (firstResponse) { const response = firstResponse; firstResponse = undefined; return Promise.resolve(response); }
-    return fetch(request, { ...init, signal: init?.signal ? AbortSignal.any([combinedSignal, init.signal]) : combinedSignal });
-  } }), formats: ALL_FORMATS });
-  const abort = () => lifetime.abort();
-  signal.addEventListener("abort", abort, { once: true });
+  const maxCacheSize = 8 * 1024 * 1024;
+  const source = new UrlSource(url, {
+    maxCacheSize,
+    parallelism: 1,
+    getRetryDelay: () => null,
+    async fetchFn(request, init) {
+      signal.throwIfAborted();
+      // Cancel requests waiting for headers, then let UrlSource own the stream.
+      // Aborting a handed-off body can reject a background read after disposal.
+      const pending = new AbortController();
+      const cancel = () => pending.abort();
+      signal.addEventListener("abort", cancel, { once: true });
+      let response: Response;
+      try {
+        response = await fetch(request, {
+          ...init,
+          signal: init?.signal ? AbortSignal.any([pending.signal, init.signal]) : pending.signal,
+        });
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
+      if (response.status === 206) return response;
+      // A small file served whole can stand in for the first range. Never let
+      // a server ignoring Range switch the reader to an unbounded download.
+      const size = Number(response.headers.get("content-length"));
+      if (response.status !== 200 || !(size > 0 && size <= maxCacheSize) ||
+          new Headers(init?.headers).get("range") !== "bytes=0-") {
+        await response.body?.cancel();
+        throw new Error("Range requests unavailable for waveform source");
+      }
+      return new Response(response.body, {
+        status: 206,
+        headers: { "content-length": String(size), "content-range": `bytes 0-${size - 1}/${size}` },
+      });
+    },
+  }).ref();
+  const input = new Input({ source, formats: ALL_FORMATS });
   let formatReady = false;
   try {
     signal.throwIfAborted();
     await input.getFormat();
     formatReady = true;
+    signal.throwIfAborted();
     const track = await input.getPrimaryAudioTrack();
     if (!track) throw new Error("Audio track unavailable");
+    signal.throwIfAborted();
     const duration = await track.computeDuration();
+    signal.throwIfAborted();
     const samples = Math.min(count, 32);
     const positions = Array.from({ length: samples }, (_, index) => (index / samples) * duration);
     const peaks: number[] = [];
@@ -115,12 +135,9 @@ async function decodeAudioWaveform(src: string, signal: AbortSignal, count = 400
     if (!peaks.length) throw new Error("Audio samples unavailable");
     return Array.from({ length: count }, (_, index) => peaks[Math.min(peaks.length - 1, Math.floor(index * peaks.length / count))] ?? 0);
   } finally {
-    signal.removeEventListener("abort", abort);
-    lifetime.abort();
-    // Mediabunny 1.45 dispose chains its rejected demuxer promise without a
-    // rejection handler. A failed format probe has no decoder; abort its source
-    // and let the input be collected rather than creating an unhandled rejection.
+    // Input.dispose() assumes a successful format probe in Mediabunny 1.45.
     if (formatReady) input.dispose();
+    else if (!source.freed) source.free();
   }
 }
 

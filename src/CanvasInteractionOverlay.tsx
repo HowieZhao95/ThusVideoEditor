@@ -20,7 +20,9 @@
  * During playback, overlay is fully transparent (pointer-events: none).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { GestureContext } from "./ui/gesture";
+import { useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { pictureHidden } from "./lib/video-element-presentation";
 import { resolveSubtitleElement } from "./lib/subtitle-style";
 import { animatedRect, valueAtFrame } from "./lib/transform-keyframes";
 import { SourceCutReference } from "./source-cut-comparison";
@@ -193,9 +195,8 @@ function SelectionBox({
         width={x2 - x1}
         height={y2 - y1}
         fill="none"
-        stroke="var(--primary)"
-        strokeWidth={1.5}
-        strokeDasharray="5,3"
+        stroke="var(--primary, #b5a4ff)"
+        strokeWidth={1}
       />
       {/* 8 resize handles */}
       {handles.map(({ id, sx, sy }) => (
@@ -207,7 +208,7 @@ function SelectionBox({
           width={HANDLE_SIZE}
           height={HANDLE_SIZE}
           fill="white"
-          stroke="var(--primary)"
+          stroke="var(--primary, #b5a4ff)"
           strokeWidth={1.5}
           rx={1}
           style={{ pointerEvents: "all", cursor: resizeCursor(id) }}
@@ -230,7 +231,7 @@ function TextEditor({
   offsetY,
   content,
   onChange,
-  onCommit,
+  onCommit, onCancel,
 }: {
   element: TextElement;
   scale: number;
@@ -238,7 +239,7 @@ function TextEditor({
   offsetY: number;
   content: string;
   onChange: (s: string) => void;
-  onCommit: () => void;
+  onCommit: () => void; onCancel: () => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -255,7 +256,7 @@ function TextEditor({
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          onCommit();
+          onCancel();
         }
         // Prevent editor-level shortcuts (space = play, delete = delete element)
         e.stopPropagation();
@@ -276,7 +277,7 @@ function TextEditor({
         whiteSpace: "pre-wrap",
         wordBreak: "break-word",
         // Style reset
-        border: "2px solid var(--primary)",
+        border: "1px solid var(--primary, #b5a4ff)",
         outline: "none",
         background: "rgba(0,0,0,0.2)",
         backdropFilter: "blur(2px)",
@@ -299,22 +300,24 @@ export function CanvasInteractionOverlay({
   currentFrame,
 }: OverlayRenderParams) {
   const { state, dispatch } = useEditorState();
+  const gesture = useContext(GestureContext);
+  const owner = useRef(Symbol()).current;
   const editFrame = state.isPlaying ? null : currentFrame;
-  const visualElements = useMemo(() => editFrame === null ? [] : state.config.elements.map((item) => {
+  const visualElements = useMemo(() => editFrame === null ? [] : state.config.elements.filter((item) => !pictureHidden(item, state.config)).map((item) => {
     const element = resolveSubtitleElement(item, state.config.subtitleStyle);
     if (!element.keyframes) return element;
     const local = editFrame - element.from;
     const rect = animatedRect(element, local);
     return element.type === "text" ? { ...element, ...rect, fontSize: element.fontSize * valueAtFrame(element, "scale", local) } : { ...element, ...rect };
-  }), [state.config.elements, state.config.subtitleStyle, editFrame]);
+  }), [state.config.elements, state.config.subtitleStyle, state.config.tracks, state.config.groups, editFrame]);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [dragMode, setDragMode] = useState<DragMode>({ type: "idle" });
   const [editingContent, setEditingContent] = useState("");
   const isElementLocked = useCallback((elementId: string) => {
     const element = state.config.elements.find((candidate) => candidate.id === elementId);
-    return !element || state.config.tracks?.some((track) => track.id === element.trackId && track.locked) === true;
-  }, [state.config.elements, state.config.tracks]);
+    return !element || pictureHidden(element, state.config) || state.config.tracks?.some((track) => track.id === element.trackId && track.locked) === true;
+  }, [state.config.elements, state.config.tracks, state.config.groups]);
 
   // ── Coordinate conversion ──────────────────────────────────────────────────
 
@@ -331,79 +334,57 @@ export function CanvasInteractionOverlay({
 
   // ── Window-level drag events (handles mouse leaving overlay) ───────────────
 
+  useEffect(() => () => gesture?.end(owner, false), [gesture, owner, dragMode]);
+
   useEffect(() => {
     if (dragMode.type === "idle" || dragMode.type === "editing-text") return;
-
-    const onMove = (e: MouseEvent) => {
-      const { vx, vy } = toVideo(e.clientX, e.clientY);
-      if (isElementLocked(dragMode.elementId)) return;
-
-      if (dragMode.type === "dragging-move") {
-        const dx = vx - dragMode.startVX;
-        const dy = vy - dragMode.startVY;
-        // MOVE_ELEMENT_LIVE: updates config directly (no history push)
-        // → element moves in real-time in VideoPreviewRenderer
-        dispatch({
-          type: "MOVE_ELEMENT_LIVE",
-          elementId: dragMode.elementId,
-          atFrame: currentFrame,
-          patch: { x: dragMode.originX + dx, y: dragMode.originY + dy },
-        });
-      }
-
-      if (dragMode.type === "dragging-resize") {
-        const dx = vx - dragMode.startVX;
-        const dy = vy - dragMode.startVY;
-        const patch = applyResizeDelta(
-          dragMode.handle,
-          { x: dragMode.originX, y: dragMode.originY, w: dragMode.originW, h: dragMode.originH },
-          { dx, dy },
-          20,
-          state.config.elements.some((item) => item.id === dragMode.elementId && (item.type === "video" || item.type === "image")),
-        );
-        dispatch({ type: "MOVE_ELEMENT_LIVE", elementId: dragMode.elementId, atFrame: currentFrame, patch });
-      }
-    };
-
-    const onUp = (e: MouseEvent) => {
-      const { vx, vy } = toVideo(e.clientX, e.clientY);
-      if (isElementLocked(dragMode.elementId)) return;
-
-      if (dragMode.type === "dragging-move") {
-        const dx = vx - dragMode.startVX;
-        const dy = vy - dragMode.startVY;
-        // UPDATE_ELEMENT commits the final position to history (one undo step)
-        dispatch({
-          type: "UPDATE_ELEMENT",
-          elementId: dragMode.elementId,
-          atFrame: currentFrame,
-          patch: { x: dragMode.originX + dx, y: dragMode.originY + dy },
-        });
-      }
-
-      if (dragMode.type === "dragging-resize") {
-        const dx = vx - dragMode.startVX;
-        const dy = vy - dragMode.startVY;
-        const patch = applyResizeDelta(
-          dragMode.handle,
-          { x: dragMode.originX, y: dragMode.originY, w: dragMode.originW, h: dragMode.originH },
-          { dx, dy },
-          20,
-          state.config.elements.some((item) => item.id === dragMode.elementId && (item.type === "video" || item.type === "image")),
-        );
-        dispatch({ type: "UPDATE_ELEMENT", elementId: dragMode.elementId, atFrame: currentFrame, patch });
-      }
-
+    const cancel = () => {
+      gesture?.end(owner, false);
       setDragMode({ type: "idle" });
     };
-
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancel();
+    };
+    const apply = (e: MouseEvent, final: boolean) => {
+      if (isElementLocked(dragMode.elementId) || !containerRef.current) return cancel();
+      const { vx, vy } = toVideo(e.clientX, e.clientY);
+      const dx = vx - dragMode.startVX;
+      const dy = vy - dragMode.startVY;
+      if (Math.abs(dx * scale) < 1 && Math.abs(dy * scale) < 1) {
+        if (final) cancel();
+        else gesture?.end(owner, false);
+        return;
+      }
+      const patch = dragMode.type === "dragging-move"
+        ? { x: dragMode.originX + dx, y: dragMode.originY + dy }
+        : applyResizeDelta(
+            dragMode.handle,
+            { x: dragMode.originX, y: dragMode.originY, w: dragMode.originW, h: dragMode.originH },
+            { dx, dy },
+            20,
+            state.config.elements.some(el => el.id === dragMode.elementId && (el.type === "video" || el.type === "image")),
+          );
+      const update = () => dispatch({ type: "UPDATE_ELEMENT", elementId: dragMode.elementId, atFrame: currentFrame, patch });
+      if (gesture) gesture.preview(owner, update);
+      else if (final) update();
+      if (final) {
+        gesture?.end(owner, true);
+        setDragMode({ type: "idle" });
+      }
+    };
+    const onMove = (e: MouseEvent) => apply(e, false);
+    const onUp = (e: MouseEvent) => apply(e, true);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", onEscape);
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", onEscape);
     };
-  }, [dragMode, toVideo, dispatch, state.config.elements, isElementLocked, currentFrame]);
+  }, [dragMode, toVideo, dispatch, state.config.elements, isElementLocked, currentFrame, scale, gesture, owner]);
 
   // ── Consume pendingTextEdit (set by Toolbar "Add Text") ────────────────────
 
@@ -432,6 +413,10 @@ export function CanvasInteractionOverlay({
       return;
     }
 
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      dispatch({ type: "SELECT_ELEMENT", elementId: hit.id, additive: true });
+      return;
+    }
     dispatch({ type: "SELECT_ELEMENT", elementId: hit.id });
     setDragMode({
       type: "dragging-move",
@@ -478,11 +463,9 @@ export function CanvasInteractionOverlay({
       setDragMode({ type: "idle" });
       return;
     }
-    dispatch({
-      type: "UPDATE_ELEMENT",
-      elementId: dragMode.elementId,
-      patch: { content: editingContent },
-    });
+    if (state.config.elements.some(el => el.id===dragMode.elementId && el.type==="text" && el.content!==editingContent)) {
+      dispatch({type:"UPDATE_ELEMENT", elementId:dragMode.elementId, patch:{content:editingContent}});
+    }
     setDragMode({ type: "idle" });
   };
 
@@ -518,7 +501,7 @@ export function CanvasInteractionOverlay({
     currentFrame >= selectedEl.from &&
     currentFrame < selectedEl.from + selectedEl.duration;
 
-  // displayRect reads live from state.config — MOVE_ELEMENT_LIVE keeps it in sync during drag
+  // Geometry comes from the same temporary projection as the inspector.
   const displayRect = selectedEl
     ? { x: selectedEl.x, y: selectedEl.y, width: selectedEl.width, height: selectedEl.height }
     : null;
@@ -559,6 +542,7 @@ export function CanvasInteractionOverlay({
           content={editingContent}
           onChange={setEditingContent}
           onCommit={commitTextEdit}
+          onCancel={() => setDragMode({ type: "idle" })}
         />
       )}
     </div>

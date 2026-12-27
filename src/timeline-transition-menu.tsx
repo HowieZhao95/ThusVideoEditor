@@ -1,4 +1,5 @@
 "use client";
+import { Parameter } from "./ui/parameter";
 
 import { useScopedI18n as useScopedI18nBase } from "./i18n";
 import { useEffect, useRef, useState } from "react";
@@ -91,7 +92,7 @@ export function TimelineTransitionMenu({
       }
     };
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         setAnchor(null);
         buttonRef.current?.focus();
       }
@@ -108,11 +109,17 @@ export function TimelineTransitionMenu({
     Math.min(before.duration - 1, after.duration - 1)
   );
   const transition = after.transition;
+  // Recompute each drag preview from the saved hold duration. Shrinking the
+  // transition temporarily should not also shorten the final hold.
+  const savedTransition = useRef(transition);
+  useEffect(() => {
+    if (!state.previewing) savedTransition.current = transition;
+  }, [state.previewing, transition]);
   const effectiveDuration = transition ? Math.min(maximum, transition.duration) : 0;
   const update = (patch: Partial<Transition>) => {
     const base: Transition =
-      transition && transition.type !== "none"
-        ? transition
+      savedTransition.current && savedTransition.current.type !== "none"
+        ? savedTransition.current
         : {
             type: "fade",
             duration: Math.min(DEFAULT_TRANSITION_FRAMES, maximum),
@@ -199,25 +206,17 @@ export function TimelineTransitionMenu({
             </label>
             {transition && transition.type !== "none" && (
               <>
-                <label>
-                  {t("timeline.transitionDuration")}
-                  <input
-                    aria-label={t("timeline.transitionDuration")}
-                    className={CONTROL}
-                    max={maximum}
+                <div className="grid gap-1">
+                  <span>{t("timeline.transitionDuration")}</span>
+                  <Parameter
+                    label={t("timeline.transitionDuration")}
+                    fps={state.config.fps}
                     min={1}
-                    onChange={(event) =>
-                      update({
-                        duration: Math.max(
-                          1,
-                          Math.min(maximum, Number(event.target.value))
-                        ),
-                      })
-                    }
-                    type="number"
+                    max={maximum}
                     value={effectiveDuration}
+                    onChange={(duration) => update({ duration })}
                   />
-                </label>
+                </div>
                 <label>
                   {t("timeline.transitionTiming")}
                   <select
@@ -236,28 +235,17 @@ export function TimelineTransitionMenu({
                 </label>
                 {(transition.type === "dipToBlack" ||
                   transition.type === "dipToWhite") && (
-                  <label>
-                    {t("timeline.transitionHold")}
-                    <input
-                      aria-label={t("timeline.transitionHold")}
-                      className={CONTROL}
-                      max={effectiveDuration}
+                  <div className="grid gap-1">
+                    <span>{t("timeline.transitionHold")}</span>
+                    <Parameter
+                      label={t("timeline.transitionHold")}
+                      fps={state.config.fps}
                       min={0}
-                      onChange={(event) =>
-                        update({
-                          holdDuration: Math.max(
-                            0,
-                            Math.min(
-                              effectiveDuration,
-                              Number(event.target.value)
-                            )
-                          ),
-                        })
-                      }
-                      type="number"
+                      max={effectiveDuration}
                       value={Math.min(effectiveDuration, transition.holdDuration ?? 0)}
+                      onChange={(holdDuration) => update({ holdDuration })}
                     />
-                  </label>
+                  </div>
                 )}
                 {(transition.type === "slide" || transition.type === "whip" || transition.type === "flip" ||
                   transition.type === "wipe") && (

@@ -32,6 +32,20 @@ export function getPlaybackClockFrame(): number {
   return usePlaybackClock.getState().frame;
 }
 
+type Playhead = { currentFrame: number; isPlaying: boolean };
+type SplitTarget = { from: number; duration: number } | null | undefined;
+
+/** Read the frame at activation, even when the button has stayed enabled throughout playback. */
+export function getSplitFrame(playhead: Playhead, clip: SplitTarget, clockFrame = getPlaybackClockFrame()) {
+  const frame = playhead.isPlaying ? clockFrame : playhead.currentFrame;
+  return clip && frame > clip.from && frame < clip.from + clip.duration ? frame : null;
+}
+
+/** Subscribe to eligibility only. Crossing a clip boundary updates the button, not every frame. */
+export function useCanSplitAtPlayhead(playhead: Playhead, clip: SplitTarget) {
+  return usePlaybackClock(({ frame }) => getSplitFrame(playhead, clip, frame) !== null);
+}
+
 /** Transient per-frame follower: calls `onFrame` outside React rendering. */
 export function subscribePlaybackClock(
   onFrame: (frame: number) => void,

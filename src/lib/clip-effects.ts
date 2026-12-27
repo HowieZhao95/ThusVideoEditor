@@ -6,8 +6,13 @@ import {
   type VideoElement,
 } from "../types";
 import { sourceCropGeometry } from "./source-crop-geometry";
+import { applyColorGrade, hasColorGrade } from "./color-grade";
 
 export type EffectClip = ImageElement | VideoElement;
+export function needsEffectCanvas(clip: EffectClip) {
+  return !!clip.effects?.length || hasColorGrade(clip.colorGrade);
+}
+
 export function withTransitionEffect<T extends EffectClip>(
   clip: T,
   effect?: ClipEffect
@@ -22,12 +27,18 @@ type Rect = Size & { x: number; y: number };
 const full = { x: 0, y: 0, width: 1, height: 1 };
 const buffers = new WeakMap<
   CanvasRenderingContext2D,
-  { front: Surface; back: Surface; small: Surface }
+  {
+    front: Surface;
+    back: Surface;
+    small: Surface;
+    graded?: Surface;
+    still?: { clip: ImageElement; image: HTMLImageElement; src: string };
+  }
 >();
 
-function surface(): Surface {
+function surface(readPixels = false): Surface {
   const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: readPixels });
   if (!ctx) throw new Error("Video effects require a 2D canvas");
   return { canvas, ctx };
 }
@@ -282,6 +293,19 @@ export function drawClipEffects(
   const width = Math.max(1, Math.round(dest.width * density)),
     height = Math.max(1, Math.round(dest.height * density));
   let { front, back } = pool;
+  const graded = hasColorGrade(el.colorGrade);
+  if (graded) {
+    front = pool.graded ??= surface(true);
+    const cached = pool.still;
+    if (
+      cached?.clip === el && cached.image === media && cached.src === media.currentSrc &&
+      front.canvas.width === width && front.canvas.height === height
+    ) {
+      ctx.drawImage(front.canvas, dest.x, dest.y, dest.width, dest.height);
+      return;
+    }
+    pool.still = undefined;
+  }
   const source = prepare(front, width, height);
   const map = sourceCropGeometry(
     size,
@@ -328,6 +352,13 @@ export function drawClipEffects(
     }
     source.restore();
   }
+  // Grade the fitted source (including any echoes) before creative and transition effects.
+  if (graded) {
+    applyColorGrade(source, el.colorGrade);
+    // Reuse the graded plate during still holds. Animated GIFs supply individual bitmaps.
+    if (el.type === "image" && !effects.length && media instanceof HTMLImageElement)
+      pool.still = { clip: el, image: media, src: media.currentSrc };
+  }
   for (const effect of effects) {
     if (effect.amount <= 0 || effect.type === "echo") continue;
     processEffect(front.canvas, back, pool.small, effect, time);
@@ -336,7 +367,7 @@ export function drawClipEffects(
   // A local privacy edit must leave every original pixel outside its regions intact.
   // Drawing the entire resampled scratch plate can change those pixels on GPU-backed canvases.
   if (
-    effects.every(
+    !graded && effects.every(
       (effect) =>
         effect.amount === 0 ||
         effect.type === "mosaic" ||

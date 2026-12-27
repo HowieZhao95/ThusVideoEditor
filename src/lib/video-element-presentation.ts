@@ -5,6 +5,7 @@ import {
   AnimationSchema,
   type Element,
   type GroupInfo,
+  type Track,
   type Transition,
   TransitionSchema,
 } from "../types";
@@ -14,6 +15,8 @@ import { revealBoundary, type TransitionArt } from "./transition-art";
 
 export type VideoElementPresentation = {
   visible: boolean;
+  /** Keep a hidden video's sound in sync without compositing its picture. */
+  audioOnly?: true;
   endFrame: number;
   opacity: number;
   translateX: number;
@@ -378,13 +381,23 @@ function getTransitionPlan(elements: readonly Element[]) {
   return plan;
 }
 
+type SceneTracks = { tracks?: readonly Track[]; groups?: readonly GroupInfo[] };
+
+export function pictureHidden(element: Element, scene: SceneTracks): boolean {
+  return scene.tracks?.some((lane) =>
+    lane.type === "video" && lane.hidden &&
+    (lane.id === (element.trackId ?? "V1") ||
+      scene.groups?.some((group) => group.trackId === lane.id && group.childIds.includes(element.id)))
+  ) ?? false;
+}
+
 export function getVideoElementPresentation(
   element: Element,
   frame: number,
   _fps: number,
   scene:
     | readonly Element[]
-    | { elements: readonly Element[]; groups?: readonly GroupInfo[] } = []
+    | ({ elements: readonly Element[] } & SceneTracks) = []
 ): VideoElementPresentation {
   const elements = "elements" in scene ? scene.elements : scene;
   const groups = "elements" in scene ? (scene.groups ?? []) : [];
@@ -440,6 +453,12 @@ export function getVideoElementPresentation(
     });
   }
   applyGroupAnimation(result, element, frame, { elements, groups });
+  if ("elements" in scene && pictureHidden(element, scene)) {
+    if (element.type === "video" && result.visible) result.audioOnly = true;
+    result.visible = false;
+    result.opacity = 0;
+    result.overlay = null;
+  }
   result.opacity = clamp(result.opacity);
   return result;
 }

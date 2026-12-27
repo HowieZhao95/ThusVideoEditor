@@ -1,0 +1,144 @@
+/* Export uses the same controls as the inspector, but lives in a Radix portal. */
+.tve-header-actions > div:has(.tve-export-trigger) {
+  border-left: 1px solid var(--line);
+  padding-left: 18px;
+  margin-left: 6px;
+}
+.tve-primary.tve-export-trigger { min-height: 33px; min-width: 82px; }
+[data-slot=dialog-overlay]:has(+ .tve-export) { background: #07090dc7; backdrop-filter: none; }
+.tve-dialog.tve-export {
+  width: min(820px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 0;
+  gap: 0;
+  background: #212227;
+  border: 1px solid #42434c;
+  border-radius: 14px;
+  box-shadow: 0 18px 80px #0009;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  --line: #36373e;
+}
+.tve-dialog.tve-export, .tve-dialog.tve-export * { text-shadow: none; }
+.tve-export > header, .tve-export > footer, .tve-export-name, .tve-delivery > div,
+.tve-export-meta, .tve-download, .tve-auto-name {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.tve-export > header {
+  justify-content: space-between;
+  min-height: 58px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 16px 0 22px;
+}
+.tve-export h2 { font-size: 16px; }
+.tve-export-body {
+  display: grid;
+  grid-template-columns: minmax(0,1.18fr) minmax(295px,1fr);
+  gap: 28px;
+  padding: 28px 22px;
+}
+.tve-export-frame {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16/9;
+  width: 100%;
+  background: #101113;
+  border-radius: 7px;
+  overflow: hidden;
+  color: var(--sub);
+  container-type: size;
+}
+.tve-export-frame > div { height: 100cqh; max-width: 100cqw; }
+.tve-export-name { margin-top: 14px; min-height: 24px; }
+.tve-export-name .tve-name { font-size: 13px; font-weight: 500; }
+.tve-export-name .tve-name-input { height: 24px; font-size: 13px; }
+.tve-auto-name {
+  margin-left: auto; flex: none; gap: 4px; padding: 4px; color: var(--lavender);
+  font-size: 11px; border-radius: 4px;
+}
+.tve-export .tve-auto-name:disabled { opacity: 1; color: var(--sub); }
+.tve-auto-name svg { color: var(--lavender); }
+.tve-auto-name:hover:not(:disabled) { background: #ffffff0a; }
+.tve-export-name time { margin-left: auto; font: 12px ui-monospace, monospace; }
+.tve-auto-name + time { margin-left: 6px; }
+.tve-export-preview > p { margin-top: 5px; color: var(--sub); font-size: 12px; }
+.tve-export-settings { display: grid; align-content: start; gap: 16px; }
+.tve-export-settings > .tve-segments { margin-bottom: 5px; }
+.tve-export-settings > label, .tve-export-settings > div:not(.tve-segments) {
+  display: grid; grid-template-columns: 25% minmax(0,1fr); align-items: center;
+}
+.tve-export-settings > :is(label,div) > span:first-child {
+  color: #bdbeca; padding-right: 8px; font-size: 12px;
+}
+.tve-export-settings .tve-segments button { flex: 1; min-width: 0; border-radius: 4px; white-space: nowrap; }
+.tve-export-settings select, .tve-download {
+  background: #303137;
+  font-size: 13px;
+  color: #ebebf0;
+  height: 32px;
+  border-radius: 6px;
+  padding: 5px 9px;
+  min-width: 0;
+}
+.tve-export-settings select { cursor: pointer; }
+.tve-export-settings select:hover { background: #393a43; }
+.tve-download svg { color: var(--sub); }
+.tve-export > [role=alert] {
+  margin: -7px 22px 20px; border-radius: 6px; padding: 10px 12px; background: #ffbf5b10;
+  color: #ffd089; overflow-wrap: anywhere;
+}
+.tve-export > footer {
+  padding: 16px 22px;
+  border-top: 1px solid var(--line);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.tve-export-meta { margin-right: auto; font-size: 12px; color: var(--sub); }
+.tve-export > footer button { min-height: 34px; white-space: nowrap; }
+.tve-export-secondary { border-radius: 6px; border: 1px solid #41424b; padding: 6px 15px; color: #dddde3; }
+.tve-export-secondary:hover { background: #2b2c32; }
+.tve-dialog.tve-export[data-compact] { width: min(470px, calc(100vw - 32px)); }
+.tve-delivery { padding: 25px 22px; }
+.tve-delivery > div { gap: 14px; }
+.tve-delivery > div > div { flex: 1; min-width: 0; }
+.tve-delivery strong { display: block; overflow-wrap: anywhere; }
+.tve-delivery > div > div > span { display: block; margin-top: 5px; font-size: 12px; color: var(--sub); }
+.tve-delivery > div > svg, .tve-delivery > div > span { color: var(--lavender); flex: none; }
+.tve-delivery > div > svg:last-child { color: #77d5ba; }
+.tve-delivery progress {
+  display: block; width: 100%; height: 6px; margin-top: 22px;
+  border-radius: 4px; overflow: hidden; accent-color: var(--lavender);
+}
+.tve-delivery progress::-webkit-progress-bar { background: #3c3d46; }
+.tve-delivery progress::-webkit-progress-value { background: var(--lavender); }
+@media (max-width: 710px) {
+  .tve-dialog.tve-export { width: min(452px, calc(100vw - 24px)); }
+  .tve-export-body { grid-template-columns: minmax(0,1fr); gap: 20px; padding: 18px; }
+  .tve-export-frame { max-height: 168px; }
+  .tve-export-settings { gap: 10px; }
+  .tve-export > footer { padding: 12px 18px; }
+  .tve-export-meta { width: 100%; }
+  .tve-header-actions > div:has(.tve-export-trigger) { padding-left: 6px; margin: 0; }
+  .tve-primary.tve-export-trigger { min-width: 0; padding: 6px 10px; }
+}
+.tve-export > .tve-codec-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tve-codec-warning .tve-export-secondary {
+  background: #35333a;
+  border-color: #5b5668;
+  color: #d2c6ff;
+  flex: none;
+}
+.tve-codec-warning .tve-export-secondary:hover { background: #484450; }
+
+.tve-export .tve-empty-export { padding-inline: 22px; padding-bottom: 14px; color: var(--sub); }

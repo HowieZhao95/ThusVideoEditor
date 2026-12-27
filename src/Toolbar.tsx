@@ -1,36 +1,32 @@
 "use client";
 
-import {
-  ContentToolbarGroup,
-  ContentToolbarRow,
-} from "./ui/toolbar-row";
+import { editorShortcuts } from "./lib/editor-shortcuts";
+
+import { ContentToolbarGroup, ContentToolbarRow } from "./ui/toolbar-row";
 import type { ReactNode } from "react";
 import {
   Undo2,
   Redo2,
-  SplitSquareHorizontal,
-  Gauge,
-  Play,
-  Pause,
+  Scissors,
+  Copy,
+  Trash2,
+  MousePointer2,
+  Minus,
+  Plus,
   Maximize,
   Minimize,
   Magnet,
-  ZoomIn,
-  ZoomOut,
   Type,
   Music,
-  Layers,
 } from "lucide-react";
 import { useVideoEditorI18n } from "./useVideoEditorI18n";
-import { useEditorState } from "./hooks/useEditorState";
-import { LiveTimecode, formatTimecode } from "./Timecode";
-import {
-  DEFAULT_TRACKS,
-  calculateTotalFrames,
-  type AudioTrack,
-  type Track,
-  type TextElement,
-} from "./types";
+import { useEditorState, useIsCanvasBacked } from "./hooks/useEditorState";
+import { getSplitFrame, useCanSplitAtPlayhead } from "./hooks/usePlaybackClock";
+import { Parameter } from "./ui/parameter";
+import { useNewLayer } from "./hooks/useNewLayer";
+import { TimelineMarkerControls } from "./timeline-markers";
+import { uniqueName } from "./lib/editor-names";
+import type { AudioTrack } from "./types";
 
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 20;
@@ -55,7 +51,9 @@ function IconBtn({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`h-8 w-8 shrink-0 rounded-md flex items-center justify-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
+      aria-label={title}
+      aria-pressed={active}
+      className={`tve-tool-icon h-8 w-8 shrink-0 rounded-md flex items-center justify-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
         disabled
           ? "opacity-40 pointer-events-none text-muted-foreground"
           : active
@@ -83,38 +81,43 @@ export function Toolbar({
 }) {
   const t = useVideoEditorI18n();
   const { state, dispatch } = useEditorState();
-  const fps = state.config.fps;
-  const totalFrames = calculateTotalFrames(state.config);
+  const canvasBacked = useIsCanvasBacked();
 
   const canUndo = state.canUndo ?? state.historyIndex > 0;
-  const canRedo =
-    state.canRedo ?? state.historyIndex < state.history.length - 1;
+  const canRedo = state.canRedo ?? state.historyIndex < state.history.length - 1;
 
-  const selectedEl = state.selectedElementId
-    ? state.config.elements.find((el) => el.id === state.selectedElementId)
-    : null;
+  const selectedEl =
+    !state.selectedGroupId && state.selectedElementId
+      ? state.config.elements.find((el) => el.id === state.selectedElementId)
+      : null;
   const selectedAudio = state.selectedAudioTrackId
-    ? (state.config.audioTracks ?? []).find(
-        (a) => a.id === state.selectedAudioTrackId
-      )
+    ? (state.config.audioTracks ?? []).find((a) => a.id === state.selectedAudioTrackId)
     : null;
-  const splitTarget = selectedEl ?? selectedAudio ?? null;
-  const canSplit = splitTarget
-    ? state.currentFrame > splitTarget.from &&
-      state.currentFrame < splitTarget.from + splitTarget.duration
-    : false;
+  const selectedGroup = state.selectedGroupId
+    ? state.config.groups?.find((group) => group.id === state.selectedGroupId)
+    : null;
+  const splitTarget = selectedGroup ?? selectedEl ?? selectedAudio;
+  const canSplit = useCanSplitAtPlayhead(state, splitTarget);
   const doSplit = () => {
-    if (selectedEl)
+    const atFrame = getSplitFrame(state, splitTarget);
+    if (atFrame === null) return;
+    if (selectedGroup)
+      dispatch({
+        type: "SPLIT_GROUP",
+        groupId: selectedGroup.id,
+        atFrame,
+      });
+    else if (selectedEl)
       dispatch({
         type: "SPLIT_ELEMENT",
         elementId: selectedEl.id,
-        atFrame: state.currentFrame,
+        atFrame,
       });
     else if (selectedAudio)
       dispatch({
         type: "SPLIT_AUDIO_TRACK",
         trackId: selectedAudio.id,
-        atFrame: state.currentFrame,
+        atFrame,
       });
   };
 
@@ -125,41 +128,18 @@ export function Toolbar({
     });
 
   // ── Add helpers ────────────────────────────────────────────────────────────
-  const addText = () => {
-    const id = `text-${Date.now()}`;
-    const trackId =
-      (state.config.tracks ?? DEFAULT_TRACKS).find((t) => t.type === "video")
-        ?.id ?? "V1";
-    const element: TextElement = {
-      id,
-      name: t("newTextName"),
-      type: "text",
-      from: state.currentFrame,
-      duration: 90,
-      trackId,
-      x: Math.round(state.config.width * 0.1),
-      y: Math.round(state.config.height * 0.4),
-      width: Math.round(state.config.width * 0.8),
-      height: Math.round(state.config.height * 0.2),
-      opacity: 1,
-      content: t("newTextContent"),
-      fontSize: 48,
-      fontFamily: "Inter",
-      fontWeight: 700,
-      color: "#ffffff",
-      textAlign: "center",
-    };
-    dispatch({ type: "ADD_ELEMENT", element });
-    dispatch({ type: "REQUEST_TEXT_EDIT", elementId: id });
-  };
-
+  const create = useNewLayer();
+  const addText = () => create("heading");
   const addAudioTrack = () => {
     const track: AudioTrack = {
-      id: `audio-${Date.now()}`,
-      name: `Audio ${(state.config.audioTracks?.length ?? 0) + 1}`,
+      id: crypto.randomUUID(),
+      name: uniqueName(
+        t("audioTrack"),
+        (state.config.audioTracks ?? []).map((item) => item.name)
+      ),
       src: "",
-      from: 0,
-      duration: 90,
+      from: state.currentFrame,
+      duration: Math.round(state.config.fps * 3),
       trimStart: 0,
       volume: 1,
       fadeIn: 0,
@@ -169,155 +149,107 @@ export function Toolbar({
     dispatch({ type: "ADD_AUDIO_TRACK", track });
   };
 
-  const addVideoTrack = () => {
-    const tracks = state.config.tracks ?? [...DEFAULT_TRACKS];
-    // Derive the next id from the MAX existing V-index, not the count, so it
-    // never collides with an existing track id after a delete.
-    let maxV = 0;
-    for (const tr of tracks) {
-      const m = /^V(\d+)$/.exec(tr.id);
-      if (m) maxV = Math.max(maxV, Number(m[1]));
-    }
-    const n = maxV + 1;
-    const newTrack: Track = {
-      id: `V${n}`,
-      name: `V${n}`,
-      type: "video",
-      locked: false,
-      muted: false,
-    };
-    dispatch({ type: "ADD_TRACK", track: newTrack });
-  };
-
+  const selectedLane = splitTarget?.trackId ?? (selectedAudio ? "A1" : "V1");
+  const locked = state.config.tracks?.some((track) => track.id === selectedLane && track.locked);
+  const multi = (state.selectedElementIds?.length ?? 0) > 1;
   return (
-    <ContentToolbarRow className="select-none border-b" end={rightSlot}>
-      {/* Undo, redo, split and snap */}
+    <ContentToolbarRow className="tve-tools">
       <ContentToolbarGroup>
         <IconBtn
-          title={t("undo")}
+          title={t("undoLabel") + " (" + editorShortcuts.undo + ")"}
           disabled={!canUndo}
           onClick={() => dispatch({ type: "UNDO" })}
         >
-          <Undo2 className="h-4 w-4" />
+          <Undo2 />
         </IconBtn>
         <IconBtn
-          title={t("redo")}
+          title={t("redoLabel") + " (" + editorShortcuts.redo + ")"}
           disabled={!canRedo}
           onClick={() => dispatch({ type: "REDO" })}
         >
-          <Redo2 className="h-4 w-4" />
+          <Redo2 />
         </IconBtn>
         <Divider />
         <IconBtn
-          title={t("splitAtPlayhead")}
-          disabled={!canSplit}
+          title={t("clearSelection")}
+          active
+          onClick={() => dispatch({ type: "SELECT_ELEMENT", elementId: null })}
+        >
+          <MousePointer2 />
+        </IconBtn>
+        <IconBtn
+          title={t(selectedGroup ? "splitGroup" : "splitAtPlayhead")}
+          disabled={!canSplit || locked || multi}
           onClick={doSplit}
         >
-          <SplitSquareHorizontal className="h-4 w-4" />
+          <Scissors />
         </IconBtn>
+        <IconBtn
+          title={t("duplicate")}
+          disabled={!selectedEl || locked || multi}
+          onClick={() => selectedEl && dispatch({ type: "DUPLICATE_ELEMENT", elementId: selectedEl.id })}
+        >
+          <Copy />
+        </IconBtn>
+        <IconBtn
+          title={t("delete")}
+          disabled={(!selectedEl && !selectedAudio) || locked || multi}
+          onClick={() => {
+            if (selectedEl) dispatch({ type: "DELETE_ELEMENT", elementId: selectedEl.id });
+            if (selectedAudio) dispatch({ type: "DELETE_AUDIO_TRACK", trackId: selectedAudio.id });
+          }}
+        >
+          <Trash2 />
+        </IconBtn>
+        <Divider />
+        {!canvasBacked && <TimelineMarkerControls />}
+        <IconBtn title={t("addText")} onClick={addText}>
+          <Type />
+        </IconBtn>
+        <IconBtn title={t("addAudioClip")} onClick={addAudioTrack}>
+          <Music />
+        </IconBtn>
+        {rightSlot && <Divider />}
+        {rightSlot}
+      </ContentToolbarGroup>
+      <ContentToolbarGroup className="ml-auto">
         <IconBtn
           title={state.snapEnabled ? t("snapOn") : t("snapOff")}
           active={state.snapEnabled}
           onClick={() => dispatch({ type: "TOGGLE_SNAP" })}
         >
-          <Magnet className="h-4 w-4" />
+          <Magnet />
         </IconBtn>
-      </ContentToolbarGroup>
-
-      {/* Playback controls and fullscreen */}
-      <ContentToolbarGroup className="min-w-[212px]">
-        <LiveTimecode
-          currentFrame={state.currentFrame}
-          fps={fps}
-          playing={state.isPlaying}
-          className="font-mono text-xs tabular-nums text-foreground min-w-[54px] text-right"
-        />
-        <button
-          type="button"
-          onClick={() =>
-            dispatch({ type: "SET_PLAYING", playing: !state.isPlaying })
-          }
-          title={state.isPlaying ? t("pause") : t("play")}
-          className="h-9 w-9 shrink-0 rounded-full flex items-center justify-center bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:bg-primary/75"
-        >
-          {state.isPlaying ? (
-            <Pause className="h-4 w-4" />
-          ) : (
-            <Play className="h-4 w-4 translate-x-px" />
-          )}
-        </button>
-        <span className="font-mono text-xs tabular-nums text-muted-foreground min-w-[54px]">
-          {formatTimecode(totalFrames, fps)}
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            const opts = [0.25, 0.5, 1, 1.5, 2, 4];
-            const i = opts.findIndex((o) => o === state.config.playbackRate);
-            dispatch({
-              type: "SET_PLAYBACK_RATE",
-              rate: opts[(i + 1) % opts.length],
-            });
-          }}
-          aria-label={t("playbackSpeed", { rate: state.config.playbackRate })}
-          title={t("playbackSpeed", { rate: state.config.playbackRate })}
-          className="h-8 px-2 shrink-0 rounded-md flex items-center gap-1.5 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:bg-primary/20 focus-visible:text-primary"
-        >
-          <Gauge className="h-4 w-4" />
-          <span className="font-mono text-xs tabular-nums">
-            {state.config.playbackRate}x
-          </span>
-        </button>
-        <IconBtn
-          title={isFullscreen ? t("exitFullscreen") : t("enterFullscreen")}
-          onClick={onToggleFullscreen}
-        >
-          {isFullscreen ? (
-            <Minimize className="h-4 w-4" />
-          ) : (
-            <Maximize className="h-4 w-4" />
-          )}
-        </IconBtn>
-      </ContentToolbarGroup>
-
-      {/* Timeline zoom and adding elements or tracks */}
-      <ContentToolbarGroup>
+        <Divider />
         <IconBtn
           title={t("zoomOut")}
           disabled={state.zoomLevel <= ZOOM_MIN}
-          onClick={() => setZoom(state.zoomLevel - 1)}
+          onClick={() => setZoom(state.zoomLevel - 0.5)}
         >
-          <ZoomOut className="h-4 w-4" />
+          <Minus />
         </IconBtn>
-        <input
-          type="range"
+        <Parameter
+          label={t("timelineZoom")}
           min={ZOOM_MIN}
           max={ZOOM_MAX}
-          step={0.5}
           value={state.zoomLevel}
-          onChange={(e) => setZoom(Number(e.target.value))}
-          aria-label={t("timelineZoom")}
-          title={t("timelineZoom")}
-          className="w-20 h-1 accent-primary cursor-pointer"
+          step={0.5}
+          decimals={1}
+          unit="×"
+          onChange={setZoom}
         />
         <IconBtn
           title={t("zoomIn")}
           disabled={state.zoomLevel >= ZOOM_MAX}
-          onClick={() => setZoom(state.zoomLevel + 1)}
+          onClick={() => setZoom(state.zoomLevel + 0.5)}
         >
-          <ZoomIn className="h-4 w-4" />
+          <Plus />
         </IconBtn>
-      </ContentToolbarGroup>
-      <ContentToolbarGroup>
-        <IconBtn title={t("addText")} onClick={addText}>
-          <Type className="h-4 w-4" />
-        </IconBtn>
-        <IconBtn title={t("addAudioTrack")} onClick={addAudioTrack}>
-          <Music className="h-4 w-4" />
-        </IconBtn>
-        <IconBtn title={t("addVideoTrack")} onClick={addVideoTrack}>
-          <Layers className="h-4 w-4" />
-        </IconBtn>
+        {onToggleFullscreen && (
+          <IconBtn title={t(isFullscreen ? "exitFullscreen" : "enterFullscreen")} onClick={onToggleFullscreen}>
+            {isFullscreen ? <Minimize /> : <Maximize />}
+          </IconBtn>
+        )}
       </ContentToolbarGroup>
     </ContentToolbarRow>
   );

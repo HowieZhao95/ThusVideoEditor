@@ -2,7 +2,7 @@
 
 import { resolveSubtitleElement } from "./lib/subtitle-style";
 import { sourceCropGeometry } from "./lib/source-crop-geometry";
-import { drawClipEffects, withTransitionEffect } from "./lib/clip-effects";
+import { drawClipEffects, needsEffectCanvas, withTransitionEffect } from "./lib/clip-effects";
 import { EchoFrameReader, gifEchoFrames } from "./lib/echo-frames";
 import { stabilizedClip } from "./lib/stabilized-crop";
 import { encodeAudioFile,type AudioFileOptions } from "./lib/export-audio-file";
@@ -10,14 +10,13 @@ import { visibleHtmlLayers } from "./lib/video-export-preflight";
 import { paintTransitionArt } from "./lib/transition-art";
 import { createVideoExportWritable, type VideoExportSink } from "./lib/video-export-stream";
 import { createChunkedAudioMixer } from "./lib/video-export-audio-chunks";
-import { sourceFrameSeekTime, releaseSourceFrameReader } from "./lib/source-frame-seek";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { MP4_AUDIO, prepareMp4AudioEncoder } from "./lib/mp4-audio-encoder";
+import { ExportVideoFrames } from "./lib/export-video-frames";
+import { sourceFrameTarget, releaseSourceFrameReader } from "./lib/source-frame-seek";
 import { decodeTimelineGif, isGifSource, type TimelineGif } from "./lib/timeline-gif";
 import { readMedia } from "./media-environment";
 import { corsMediaUrl } from "./lib/cors-media-url";
 import { exportCanvasContext } from "./lib/export-canvas-context";
-import { componentRegistry } from "./componentRegistry";
 import {
   chooseSupportedVideoCodec,
   getFrameTiming,
@@ -32,7 +31,6 @@ import {
 import { prepareVideoExportAudio } from "./lib/video-export-audio-policy";
 import {
   createVideoLayerZIndexMap,
-  getVideoElementZIndex,
   getPresentationZIndex,
 } from "./lib/video-layer-order";
 import {
@@ -94,10 +92,11 @@ function exportFrameCount(
 
 type VideoElement = Extract<Element, { type: "video" }>;
 type ImageElement = Extract<Element, { type: "image" }>;
-type DomElement = Extract<Element, { type: "text" | "shape" | "component" }>;
 
 type RenderAssets = {
+  domCache?: Map<string, HTMLImageElement>;
   echoReaders?: Map<string,EchoFrameReader>;
+  frames?: ExportVideoFrames;
   videoEls: Map<string, HTMLVideoElement>;
   imageEls: Map<string, HTMLImageElement>;
   bgImage: HTMLImageElement | null;
@@ -115,133 +114,13 @@ type ObjectFitDrawOptions = {
 
 type DrawVideoLayerOptions = {
   echoReaders?: Map<string,EchoFrameReader>;
+  frames?: ExportVideoFrames;
   ctx: CanvasRenderingContext2D;
   el: VideoElement;
   frame: number;
   config: VideoStudioConfig;
   videoEls: Map<string, HTMLVideoElement>;
 };
-
-function textJustify(textAlign: "left" | "center" | "right"): string {
-  if (textAlign === "center") {
-    return "center";
-  }
-  if (textAlign === "right") {
-    return "flex-end";
-  }
-  return "flex-start";
-}
-
-/** Build the box-level inner HTML for a DOM-renderable element, mirroring
- * VideoPreviewRenderer's JSX styles exactly. Returns null for non-DOM types. */
-function textElementMarkup(el: Extract<Element, { type: "text" }>): string {
-  return renderToStaticMarkup(
-    createElement(
-      "div",
-      {
-        style: {
-          width: "100%",
-          height: "100%",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: textJustify(el.textAlign),
-          fontSize: el.fontSize,
-          fontFamily: `"${el.fontFamily}", sans-serif`,
-          fontWeight: el.fontWeight,
-          color: el.color,
-          WebkitTextStroke: el.strokeWidth ? `${el.strokeWidth}px ${el.strokeColor ?? "transparent"}` : undefined,
-          backgroundColor: el.backgroundColor,
-          textAlign: el.textAlign,
-          lineHeight: 1.2,
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-word",
-          overflow: "hidden",
-        },
-      },
-      el.content
-    )
-  );
-}
-
-function shapeElementMarkup(el: Extract<Element, { type: "shape" }>): string {
-  const isCircle = el.shape === "circle";
-  return renderToStaticMarkup(
-    createElement("div", {
-      style: {
-        width: "100%",
-        height: "100%",
-        background: el.fill,
-        borderRadius: isCircle ? "50%" : `${el.borderRadius ?? 0}px`,
-        border:
-          el.stroke && el.strokeWidth
-            ? `${el.strokeWidth}px solid ${el.stroke}`
-            : "none",
-      },
-    })
-  );
-}
-
-function componentElementMarkup(
-  el: Extract<Element, { type: "component" }>,
-  frame: number,
-  fps: number
-): string | null {
-  const Comp = componentRegistry[el.componentId];
-  if (!Comp) {
-    return null;
-  }
-  return renderToStaticMarkup(
-    createElement(
-      "div",
-      { style: { width: "100%", height: "100%" } },
-      createElement(Comp, {
-        frame: frame - el.from,
-        durationInFrames: el.duration,
-        fps,
-        ...(el.props as Record<string, unknown>),
-      })
-    )
-  );
-}
-
-function elementInnerMarkup(
-  el: DomElement,
-  frame: number,
-  fps: number
-): string | null {
-  if (el.type === "text") {
-    return textElementMarkup(el);
-  }
-  if (el.type === "shape") {
-    return shapeElementMarkup(el);
-  }
-  return componentElementMarkup(el, frame, fps);
-}
-
-function rasterizeBox(
-  innerHtml: string,
-  w: number,
-  h: number
-): Promise<HTMLImageElement | null> {
-  const ns = innerHtml.replace(
-    /<svg(?![^>]*\bxmlns=)/g,
-    '<svg xmlns="http://www.w3.org/2000/svg"'
-  );
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">` +
-    '<foreignObject width="100%" height="100%">' +
-    `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;overflow:hidden;">` +
-    ns +
-    "</div></foreignObject></svg>";
-  const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () =>
-      reject(new Error("Video element could not be rasterized"));
-    img.src = url;
-  });
-}
 
 function drawWithObjectFit({
   ctx,
@@ -343,18 +222,20 @@ function drawBackground(
   }
 }
 
-function getActiveElements(
-  config: VideoStudioConfig,
-  presentations: ReturnType<typeof getVideoElementPresentation>[]
-) {
+function getActiveElements(config: VideoStudioConfig, frame: number) {
   const trackZ = createVideoLayerZIndexMap(config.tracks, config.elements.length);
-  return config.elements
-    .map((element, idx) => ({ el: resolveSubtitleElement(element, config.subtitleStyle), idx, presentation: presentations[idx] }))
-    .filter(({ el,presentation }) => presentation.visible && (el.type!=="html" || presentation.opacity>0))
-    .sort((a, b) =>
-      getPresentationZIndex(a.el, a.idx, trackZ, config.elements, a.presentation.layerAbove) -
-      getPresentationZIndex(b.el, b.idx, trackZ, config.elements, b.presentation.layerAbove)
-    );
+  const active = [];
+  for (const [idx, element] of config.elements.entries()) {
+    if (frame < element.from) continue;
+    const el = resolveSubtitleElement(element, config.subtitleStyle);
+    const presentation = getVideoElementPresentation(el, frame, config.fps, config);
+    if (!presentation.visible || (el.type === "html" && presentation.opacity <= 0)) continue;
+    active.push({ el, idx, presentation });
+  }
+  return active.sort((a, b) =>
+    getPresentationZIndex(a.el, a.idx, trackZ, config.elements, a.presentation.layerAbove) -
+    getPresentationZIndex(b.el, b.idx, trackZ, config.elements, b.presentation.layerAbove)
+  );
 }
 
 async function drawVideoLayer({
@@ -364,6 +245,7 @@ async function drawVideoLayer({
   config,
   videoEls,
   echoReaders,
+  frames,
 }: DrawVideoLayerOptions): Promise<void> {
   const v = videoEls.get(el.id);
   if (!v?.src) {
@@ -374,12 +256,13 @@ async function drawVideoLayer({
     ((frame - el.from) * (el.playbackRate ?? 1) + (el.trimStart ?? 0)) /
       config.fps
   );
-  const seekTime = await sourceFrameSeekTime(v, el.src, timeSec, !!el.retimeSource);
-  await seekVideo(v, seekTime);
-  if (el.effects?.length) {
+  const target = await sourceFrameTarget(v, el.src, timeSec, !!el.retimeSource);
+  const sample = await frames?.read(el.id, v, target);
+  if (!sample) await seekVideo(v, target.seekTime);
+  if (needsEffectCanvas(el)) {
     const local=(frame-el.from)/config.fps;
     let reader:EchoFrameReader|undefined;
-    if(el.effects.some(effect=>effect.type==="echo"&&effect.amount>0)) {
+    if(el.effects?.some(effect=>effect.type==="echo"&&effect.amount>0)) {
       const key=el.src;
       reader=echoReaders?.get(key);
       if(!reader){
@@ -393,13 +276,13 @@ async function drawVideoLayer({
     }
     try {
       const ghosts=reader ? await reader.read(el,local,config.fps) : [];
-      drawClipEffects(ctx,v,{width:v.videoWidth,height:v.videoHeight},el,el,local,ghosts);
+      drawClipEffects(ctx,sample?.toCanvasImageSource() ?? v,{width:v.videoWidth,height:v.videoHeight},el,el,local,ghosts);
     } finally { if(!echoReaders)reader?.dispose(); }
     return;
   }
   drawWithObjectFit({
     ctx,
-    src: v,
+    src: sample?.toCanvasImageSource() ?? v,
     source: { width: v.videoWidth, height: v.videoHeight },
     dest: { x: el.x, y: el.y, width: el.width, height: el.height },
     fit: el.objectFit ?? "cover",
@@ -420,7 +303,7 @@ function drawImageLayer(
   }
   const gif=gifs?.get(img);
   const bitmap = gif?.frameAt(timeMs) ?? img;
-  if (el.effects?.length) {
+  if (needsEffectCanvas(el)) {
     drawClipEffects(ctx, bitmap, { width: img.naturalWidth, height: img.naturalHeight }, el, el, timeMs / 1000,gif?()=>gifEchoFrames(gif,timeMs):[]);
     return;
   }
@@ -432,27 +315,6 @@ function drawImageLayer(
     fit: el.objectFit ?? "cover",
     crop: el.sourceCrop,
   });
-}
-
-async function drawDomLayer(
-  ctx: CanvasRenderingContext2D,
-  el: DomElement,
-  frame: number,
-  fps: number
-): Promise<void> {
-  const inner = elementInnerMarkup(el, frame, fps);
-  if (!inner) {
-    throw new Error(`Video component is unavailable: ${el.name}`);
-  }
-  const img = await rasterizeBox(
-    inner,
-    Math.max(1, Math.round(el.width)),
-    Math.max(1, Math.round(el.height))
-  );
-  if (!img) {
-    throw new Error(`Video element could not be rasterized: ${el.name}`);
-  }
-  ctx.drawImage(img, el.x, el.y, el.width, el.height);
 }
 
 function applyClipPolygon(
@@ -484,10 +346,9 @@ export async function drawCompositeFrame(
   const backgroundGif = assets.bgImage && assets.gifs?.get(assets.bgImage);
   drawBackground(ctx, config, assets.bgImage, backgroundGif?.frameAt(frame * 1000 / config.fps));
 
-  const presentations = config.elements.map((el) =>
-    getVideoElementPresentation(resolveSubtitleElement(el, config.subtitleStyle), frame, config.fps, config)
-  );
-  for (const { el, presentation } of getActiveElements(config, presentations)) {
+  const active = getActiveElements(config, frame);
+  assets.frames?.retain(active);
+  for (const { el, presentation } of active) {
     ctx.save();
     ctx.globalAlpha = presentation.opacity;
     ctx.translate(presentation.translateX, presentation.translateY);
@@ -509,6 +370,7 @@ export async function drawCompositeFrame(
         config,
         videoEls: assets.videoEls,
         echoReaders:assets.echoReaders,
+        frames: assets.frames,
       });
     } else if (el.type === "image") {
       drawImageLayer(ctx, withTransitionEffect(el, presentation.mediaEffect), assets.imageEls, assets.gifs, (frame - el.from) * 1000 / config.fps);
@@ -517,13 +379,15 @@ export async function drawCompositeFrame(
       el.type === "shape" ||
       el.type === "component"
     ) {
+      const { drawDomLayer } = await import("./lib/export-dom-layer");
       await drawDomLayer(
         ctx,
         el.type === "text"
           ? { ...el, content: presentation.text ?? el.content }
           : el,
         frame,
-        config.fps
+        config.fps,
+        assets.domCache
       );
     } else {
       throw new Error(`Video export cannot render ${el.type}: ${el.name}`);
@@ -552,12 +416,13 @@ export async function drawCompositeFrame(
 export async function loadMediaAssets(
   config: VideoStudioConfig,
   signal?: AbortSignal,
-  options?: { streamVideo?: boolean }
+  options?: { streamVideo?: boolean; frames?: ExportVideoFrames }
 ): Promise<RenderAssets & { dispose: () => void }> {
   const videoEls = new Map<string, HTMLVideoElement>();
   const sharedVideos = new Map<string, HTMLVideoElement>();
   const imageEls = new Map<string, HTMLImageElement>();
   const gifs = new Map<HTMLImageElement, TimelineGif>();
+  const domCache = new Map<string, HTMLImageElement>();
   const echoReaders=new Map<string,EchoFrameReader>();
   const urls: string[] = [];
   const media: Array<HTMLVideoElement | HTMLImageElement> = [];
@@ -568,10 +433,12 @@ export async function loadMediaAssets(
     }
     disposed = true;
     signal?.removeEventListener("abort",dispose);
+    options?.frames?.dispose();
     for(const reader of echoReaders.values())reader.dispose();
     echoReaders.clear();
     for (const gif of gifs.values()) gif.dispose();
     gifs.clear();
+    domCache.clear();
     for (const element of media) {
       if ("pause" in element) {
         releaseSourceFrameReader(element);
@@ -660,7 +527,7 @@ export async function loadMediaAssets(
       ? ((await load(config.backgroundImage, "image")) as HTMLImageElement)
       : null;
     signal?.addEventListener("abort",dispose,{once:true});
-    return { videoEls, imageEls, bgImage, gifs, echoReaders, dispose };
+    return { videoEls, imageEls, bgImage, gifs, echoReaders, domCache, frames: options?.frames, dispose };
   } catch (error) {
     dispose();
     throw error;
@@ -842,7 +709,8 @@ async function exportToWebMWithWebCodecs(
   const fps = output?.fps ?? config.fps;
   const width = output?.width ?? config.width;
   const height = output?.height ?? config.height;
-  const totalFrames = Math.ceil(exportFrameCount(config, options) * fps / config.fps);
+  const sourceFrames = exportFrameCount(config, options);
+  const totalFrames = Math.ceil(sourceFrames * fps / config.fps);
   const bitrate = Math.round(getVideoBitrate({ width, height, fps }) * quality);
   const codec = format === "wav" ? null : format === "mp4" ? (await canEncodeVideo("avc", { width, height, bitrate }) ? "avc" : null) : await chooseSupportedVideoCodec((candidate) =>
     canEncodeVideo(candidate, {
@@ -870,7 +738,10 @@ async function exportToWebMWithWebCodecs(
     workCtx.scale(width / config.width, height / config.height);
   }
 
-  const assets = await loadMediaAssets(config, options?.signal, { streamVideo: options?.streamVideo });
+  const assets = await loadMediaAssets(config, options?.signal, {
+    streamVideo: options?.streamVideo,
+    frames: typeof VideoDecoder === "undefined" ? undefined : new ExportVideoFrames(mediabunny.VideoSampleSink),
+  });
   let mixer: Awaited<ReturnType<typeof createChunkedAudioMixer>> | undefined;
   let alignedAudio: Awaited<ReturnType<typeof import("./lib/mp4-audio-source").createMp4AudioSource>> | undefined;
   try {
@@ -906,30 +777,34 @@ async function exportToWebMWithWebCodecs(
 
     let audioSource: Pick<InstanceType<typeof AudioBufferSource>, "add"> | null = null;
     const audioCodec = format === "mp4" ? "aac" : format === "wav" ? "pcm-s16" : "opus";
-    if (
-      (mixedAudio || mixer) &&
-      (await canEncodeAudio(audioCodec, {
+    if (mixedAudio || mixer) {
+      if (audioCodec === "aac") {
+        const encoder = await prepareMp4AudioEncoder(mediabunny);
+        if (encoder) {
+          const { createMp4AudioSource } = await import("./lib/mp4-audio-source");
+          alignedAudio = await createMp4AudioSource(
+            mediabunny,
+            MP4_AUDIO,
+            Math.round(totalFrames * MP4_AUDIO.sampleRate / fps),
+            options?.signal,
+            encoder
+          );
+          output.addAudioTrack(alignedAudio.source);
+          audioSource = alignedAudio;
+        }
+      } else if (await canEncodeAudio(audioCodec, {
         numberOfChannels: mixedAudio?.numberOfChannels ?? AUDIO_CHANNEL_COUNT,
         sampleRate: mixedAudio?.sampleRate ?? AUDIO_SAMPLE_RATE,
         bitrate: OPUS_BITRATE,
-      }))
-    ) {
-      if (audioCodec === "aac" && typeof AudioEncoder === "function") {
-        const {createMp4AudioSource} = await import("./lib/mp4-audio-source");
-        const sampleRate = mixedAudio?.sampleRate ?? AUDIO_SAMPLE_RATE;
-        alignedAudio = await createMp4AudioSource(mediabunny, {
-          sampleRate, numberOfChannels: mixedAudio?.numberOfChannels ?? AUDIO_CHANNEL_COUNT, bitrate: OPUS_BITRATE,
-        }, Math.round(totalFrames * sampleRate / fps), options?.signal);
-        output.addAudioTrack(alignedAudio.source);
-        audioSource = alignedAudio;
-      } else {
-        const audio = new AudioBufferSource({codec: audioCodec, bitrate: OPUS_BITRATE});
+      })) {
+        const audio = new AudioBufferSource({ codec: audioCodec, bitrate: OPUS_BITRATE });
         output.addAudioTrack(audio);
         audioSource = audio;
       }
     }
     if ((options?.requireAudio || format === "wav") && !audioSource) {
       await output.cancel();
+      if (audioCodec === "aac") throw new Error("MP4 AAC encoder unavailable");
       throw new WebMExportAudioError(
         new Error(`Source audio cannot be encoded into ${format.toUpperCase()}`)
       );
@@ -951,6 +826,7 @@ async function exportToWebMWithWebCodecs(
         1,
         Math.round(fps * KEYFRAME_INTERVAL_SECONDS)
       );
+      let lastRenderedFrame = -1;
       const framesPerWindow = mixer ? Math.max(1, Math.round(fps / 2)) : totalFrames;
       for (let startFrame = 0; startFrame < totalFrames; startFrame += framesPerWindow) {
         const endFrame = Math.min(totalFrames, startFrame + framesPerWindow);
@@ -960,7 +836,13 @@ async function exportToWebMWithWebCodecs(
         }
         for (let frame = startFrame; videoSource && frame < endFrame; frame++) {
           throwIfAborted(options?.signal);
-          await drawCompositeFrame(workCtx, Math.min(exportFrameCount(config, options) - 1, Math.floor(frame * config.fps / fps)), config, assets);
+          // Increasing the output frame rate repeats project frames. The encoder
+          // takes a snapshot on add(), so reuse the unchanged canvas across repeats.
+          const projectFrame = Math.min(sourceFrames - 1, Math.floor(frame * config.fps / fps));
+          if (projectFrame !== lastRenderedFrame) {
+            await drawCompositeFrame(workCtx, projectFrame, config, assets);
+            lastRenderedFrame = projectFrame;
+          }
           throwIfAborted(options?.signal);
           const { timestamp, duration } = getFrameTiming(frame, fps);
           await videoSource.add(timestamp, duration, { keyFrame: frame % keyFrameIntervalFrames === 0 });
@@ -980,7 +862,7 @@ async function exportToWebMWithWebCodecs(
     }
     if (sink) return new Blob([], { type: format === "wav" ? "audio/wav" : `video/${format}` });
     if (!(target instanceof BufferTarget) || !target.buffer) {
-      throw new Error("WebM encoder produced no data");
+      throw new Error(`${format.toUpperCase()} encoder produced no data`);
     }
     return new Blob([target.buffer], { type: format === "wav" ? "audio/wav" : `video/${format}` });
   } finally {

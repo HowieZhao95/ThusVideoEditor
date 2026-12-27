@@ -6,6 +6,14 @@ import {
   type VideoStudioConfig,
 } from "../types";
 
+export function captionPrefix(clipId: string) {
+  return `caption-${encodeURIComponent(clipId)}:`;
+}
+
+export function captionName(text: string) {
+  return text.slice(0, 40);
+}
+
 export function addClipCaptions(
   config: VideoStudioConfig,
   clipId: string,
@@ -27,7 +35,7 @@ export function addClipCaptions(
     return config;
   const existing = new Set(config.elements.map((element) => element.id));
   const captions = segments.flatMap((segment) => {
-    const id = `caption-${encodeURIComponent(clipId)}:${encodeURIComponent(segment.id)}`;
+    const id = captionPrefix(clipId) + encodeURIComponent(segment.id);
     const text = segment.text.trim();
     const { start, end } = captionFrameRange(clip, segment, config.fps);
     if (!text || end <= start || existing.has(id)) return [];
@@ -36,7 +44,8 @@ export function addClipCaptions(
       TextElementSchema.parse({
         id,
         type: "text",
-        name: text.slice(0, 40),
+        name: captionName(text),
+        autoName: true,
         role: "subtitle",
         content: text,
         from: clip.from + start,

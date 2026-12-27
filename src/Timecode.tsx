@@ -36,8 +36,14 @@ export function LiveTimecode({
     if (!playing) return;
     const elm = ref.current;
     if (!elm) return;
+    // RAF may tick several times per project frame. Reuse the text node so
+    // unchanged frames cause neither DOM mutations nor text layout.
+    const text = elm.firstChild;
+    let previous = -1;
     return subscribePlaybackClock((frame) => {
-      elm.textContent = formatTimecode(frame, fps);
+      if (frame === previous) return;
+      previous = frame;
+      if (text) text.nodeValue = formatTimecode(frame, fps);
     });
   }, [playing, fps]);
   return (

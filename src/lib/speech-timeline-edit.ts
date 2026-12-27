@@ -9,6 +9,7 @@ import {
   sameTiming,
   shiftFollowingPictures,
 } from "./clip-time-edits";
+import { captionName, captionPrefix } from "./captions";
 import { splitKeyframes } from "./transform-keyframes";
 import type { TimedMediaClip } from "./speed-curve";
 
@@ -182,12 +183,12 @@ export function applySpeechCuts(
       delete p.clip.audioLinked;
     }
   }
-  const occupied = new Set(
-    [...config.elements, ...(config.audioTracks ?? [])].map((c) => c.id)
+  const starts = new Map(
+    [...config.elements, ...(config.audioTracks ?? [])].map((c) => [c.id, c.from])
   );
   if (
     [...pictures.slice(1), ...sounds.slice(1)].some((p) =>
-      occupied.has(p.clip.id)
+      starts.has(p.clip.id)
     )
   )
     return config;
@@ -196,38 +197,55 @@ export function applySpeechCuts(
   );
   if (newAudioOverlap(config.audioTracks ?? [], audioTracks ?? []))
     return config;
-  const ids = new Set([
-    selected.id,
-    ...(voice ? [voice.id] : []),
-    ...(video ? [video.id] : []),
-  ]);
-  const captionPrefixes = [...ids].map(
-    (id) => `caption-${encodeURIComponent(id)}:`
-  );
-  const elements = shifted.elements.flatMap((el) => {
-    if (el.id === video?.id) return pictures.map((p) => p.clip);
-    if (
-      el.type !== "text" ||
-      el.role !== "subtitle" ||
-      !captionPrefixes.some((prefix) => el.id.startsWith(prefix))
-    )
-      return [el];
-    const from = compressedFrame(el.from, cuts),
-      duration = compressedFrame(el.from + el.duration, cuts) - from;
-    const replacement = edit.captions?.find(
+  const targets = new Set([captionPrefix(selected.id)]);
+  if (voice) targets.add(captionPrefix(voice.id));
+  if (video) targets.add(captionPrefix(video.id));
+  // Follow actual source movement, including linked audio, without shifting unrelated lanes.
+  const moved = new Map<string, number>();
+  for (const clip of [...shifted.elements, ...(shifted.audioTracks ?? [])]) {
+    if ("type" in clip && clip.type !== "video") continue;
+    const start = starts.get(clip.id);
+    if (start !== undefined && start !== clip.from)
+      moved.set(captionPrefix(clip.id), clip.from - start);
+  }
+  const elements: VideoStudioConfig["elements"] = [];
+  for (const el of shifted.elements) {
+    if (el.id === video?.id) {
+      elements.push(...pictures.map((p) => p.clip));
+      continue;
+    }
+    if (el.type !== "text" || el.role !== "subtitle") {
+      elements.push(el);
+      continue;
+    }
+    // Clip IDs are URI encoded, so the first colon always separates the segment ID.
+    const prefix = el.id.slice(0, el.id.indexOf(":") + 1);
+    const targetLine = targets.has(prefix);
+    const start = starts.get(el.id) ?? el.from;
+    const delta = moved.get(prefix);
+    const from = targetLine
+      ? compressedFrame(start, cuts)
+      : delta === undefined ? el.from : start + delta;
+    const duration = targetLine
+      ? compressedFrame(start + el.duration, cuts) - from
+      : el.duration;
+    const replacement = targetLine && edit.captions?.find(
       (c) => c.id === el.id && c.expected === el.content
     );
-    return duration > 0 && replacement?.text !== ""
-      ? [
-          {
-            ...el,
-            from,
-            duration,
-            ...(replacement && { content: replacement.text }),
-          },
-        ]
-      : [];
-  });
+    const content = replacement ? replacement.text : el.content;
+    if (from === start && duration === el.duration && content === el.content) {
+      elements.push(el);
+      continue;
+    }
+    if (locked.has(el.trackId ?? "V1") || from < 0) return config;
+    if (duration <= 0 || (replacement && !content)) continue;
+    // Older captions predate the explicit autoName flag.
+    const autoName = el.autoName ?? el.name === captionName(el.content);
+    elements.push({
+      ...el, from, duration, content,
+      name: autoName && content !== el.content ? captionName(content) : el.name,
+    });
+  }
   const markers = config.markers?.flatMap<VideoMarker>((m) => {
     if (m.kind !== "clip") return [m];
     const old =

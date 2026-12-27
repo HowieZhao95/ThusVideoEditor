@@ -1,13 +1,27 @@
 "use client";
 
 import { useState, useEffect, useRef, createContext, useContext } from "react";
-import { ChevronRight, Maximize, RotateCcw, Upload } from "lucide-react";
-import { useScopedI18n as _useScopedI18n } from "./i18n";
+import {
+  Upload,
+  ArrowLeft,
+  Crop,
+  Scan,
+  Replace,
+  Film,
+  Image,
+  Type,
+  Layers,
+  Music2,
+  Settings2,
+  Lock,
+  Shapes,
+} from "lucide-react";
+import { useScopedI18n } from "./i18n";
 import { useEditorState, useIsCanvasBacked, useSelectedElement, useSelectedGroup } from "./hooks/useEditorState";
 
-const useScopedI18n = _useScopedI18n as (scope: string) => (key: string, params?: Record<string, unknown>) => string;
 import { sourceVideoDuration, releaseSourceFrameReader } from "./lib/source-frame-seek";
 import { SubtitleStyleControls } from "./subtitle-style-controls";
+import { pictureHidden } from "./lib/video-element-presentation";
 import { resolveSubtitleElement } from "./lib/subtitle-style";
 import { SourceCutComparison } from "./source-cut-comparison";
 import { SourceCropControls } from "./source-crop-controls";
@@ -17,177 +31,81 @@ import { SoundAssetReaderContext } from "./sound-assets";
 import { AnimationPresets } from "./AnimationPresets";
 import { KeyframeControls, MotionPresetControls } from "./keyframe-controls";
 import { ClipEffectControls } from "./clip-effect-controls";
+import { ColorGradeControls } from "./color-grade-controls";
 import { ClipTimeControls } from "./clip-time-controls";
 import { getPlaybackClockFrame } from "./hooks/usePlaybackClock";
 import { SpeedCurveControls } from "./speed-curve-controls";
 import { StabilizationControls } from "./stabilization-controls";
-import { SpeechCutControls } from "./extensions";
-import { AudioTreatmentControls } from "./extensions";
 import { AudioSourceField } from "./audio-source-field";
-import { NarrationControls } from "./extensions";
 import { LoudnessControl } from "./loudness-control";
-import { RecognizedCaptionsControl } from "./extensions";
-import { animatedRect, valueAtFrame } from "./lib/transform-keyframes";
-import { type Element, type Animation, type GroupInfo } from "./types";
 import { componentRegistry } from "./componentRegistry";
 import {
   VIDEO_RESOLUTIONS,
   VIDEO_ASPECT_RATIOS,
   VIDEO_FPS_OPTIONS,
   computeVideoDimensions,
+  dimensionsForAspect,
   deriveVideoResolution,
   deriveVideoAspectRatio,
   type VideoResolution,
   type VideoAspectRatio,
 } from "./lib/video-resolution";
 import { decibelsToGain, gainToDecibels } from "./lib/track-audio";
-import { useEditorExtensions } from "./extensions";
+import {
+  useEditorExtensions,
+  SpeechCutControls,
+  AudioTreatmentControls,
+  NarrationControls,
+  RecognizedCaptionsControl,
+} from "./extensions";
 
-// ---------------------------------------------------------------------------
-// Property row helper
-// ---------------------------------------------------------------------------
+import { Parameter } from "./ui/parameter";
+import { GestureContext } from "./ui/gesture";
+import { ColorInput } from "./ui/color-input";
+import { formatTimecode } from "./Timecode";
+import { InlineName } from "./ui/inline-name";
+import { layerName, sourceName, uniqueName } from "./lib/editor-names";
+import { useVideoEditorI18n } from "./useVideoEditorI18n";
+import {
+  calculateTotalFrames,
+  isEmptyComposition,
+  type Element,
+  type Animation,
+  type GroupInfo,
+  type AudioTrack,
+  type VideoElement,
+} from "./types";
 
-function PropRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-2 px-3 py-1.5">
-      <span className="w-16 shrink-0 text-xs text-muted-foreground text-right">
-        {label}
-      </span>
-      <div className="flex-1">{children}</div>
-    </div>
-  );
-}
-
-function NumberInput({
-  value,
-  onChange,
-  min,
-  max,
-  step = 1,
-  ariaLabel,
-}: {
-  ariaLabel?: string;
-  value: number;
-  onChange: (v: number) => void;
-  min?: number;
-  max?: number;
-  step?: number;
-}) {
-  return (
-    <input
-      type="number"
-      aria-label={ariaLabel}
-      value={value}
-      min={min}
-      max={max}
-      step={step}
-      onChange={(e) => {
-        if (e.target.value === "") return;
-        const value = Number(e.target.value);
-        if (Number.isFinite(value)) onChange(Math.max(min ?? Number.NEGATIVE_INFINITY, Math.min(max ?? Number.POSITIVE_INFINITY, value)));
-      }}
-      className="h-7 w-full px-2 rounded-md bg-muted border border-border text-sm text-foreground tabular-nums focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 placeholder:text-muted-foreground/50 transition-all duration-150"
-    />
-  );
-}
-
-function ColorInput({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <input
-        type="color"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-7 w-7 rounded-md border border-input cursor-pointer p-0.5"
-      />
-      <input
-        type="text"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-7 flex-1 px-2 rounded-md bg-muted border border-border text-xs text-foreground font-mono focus-visible:border-ring transition-all duration-150"
-      />
-    </div>
-  );
-}
-
-function SegmentedControl({
-  options,
-  value,
-  onChange,
-}: {
-  options: { value: string; label: string }[];
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div className="flex gap-1 rounded-md bg-muted p-0.5 dark:bg-white/[0.04]">
-      {options.map((opt) => {
-        const active = opt.value === value;
-        return (
-          <button
-            key={opt.value}
-            type="button"
-            onClick={() => onChange(opt.value)}
-            className={`h-6 flex-1 rounded text-[11px] font-medium tabular-nums transition-colors ${
-              active
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {opt.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function SectionTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-3 pt-4 pb-2">
-      {children}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Global properties (no element selected)
-// ---------------------------------------------------------------------------
+import { PropRow, Numeric, Section, SegmentedControl } from "./ui/inspector";
+import { Transform } from "./transform-properties";
 
 /** Optional background-image upload handler, provided by PropertiesPanel. */
-const BackgroundUploadContext = createContext<
-  ((file: File) => Promise<string | null>) | undefined
->(undefined);
+const BackgroundUploadContext = createContext<((file: File) => Promise<string | null>) | undefined>(undefined);
 
-function ReplaceClipMedia({ accept, replace }: { accept: string; replace: (src: string) => void }) {
+function ReplaceClipMedia({ accept, replace }: { accept: string; replace: (src: string, name: string) => void }) {
   const upload = useContext(BackgroundUploadContext);
   const label = useScopedI18n("assetLibrary.ui")("replaceAsset");
   const failure = useScopedI18n("assets")("uploadFailed");
   const [status, setStatus] = useState<"idle" | "uploading" | "error">("idle");
   const sequence = useRef(0);
-  useEffect(() => () => { sequence.current++; }, []);
+  useEffect(
+    () => () => {
+      sequence.current++;
+    },
+    []
+  );
   if (!upload) return null;
   return (
-    <div className="px-3 py-1">
-      <label className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-1 text-xs hover:bg-muted focus-within:ring-1 focus-within:ring-ring">
-        <Upload className="size-3" aria-hidden="true" />
-        {label}
+    <div className="tve-replace">
+      <label title={label} className="tve-icon cursor-pointer focus-within:ring-1 focus-within:ring-ring">
+        <Replace aria-hidden="true" />
         <input
-          className="sr-only" type="file" accept={accept} aria-label={label}
+          className="sr-only"
+          type="file"
+          accept={accept}
+          aria-label={label}
           disabled={status === "uploading"}
-          onChange={async event => {
+          onChange={async (event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
             if (!file) return;
@@ -196,7 +114,7 @@ function ReplaceClipMedia({ accept, replace }: { accept: string; replace: (src: 
             try {
               const src = await upload(file);
               if (token !== sequence.current) return;
-              if (src) replace(src);
+              if (src) replace(src, file.name);
               setStatus(src ? "idle" : "error");
             } catch {
               if (token === sequence.current) setStatus("error");
@@ -204,12 +122,16 @@ function ReplaceClipMedia({ accept, replace }: { accept: string; replace: (src: 
           }}
         />
       </label>
-      {status === "error" && <p role="alert" className="text-xs text-destructive">{failure}</p>}
+      {status === "error" && (
+        <p role="alert" className="text-xs text-destructive">
+          {failure}
+        </p>
+      )}
     </div>
   );
 }
 
-function GlobalProperties() {
+function GlobalProperties({ showLibrary }: { showLibrary: boolean }) {
   const { state, dispatch } = useEditorState();
   const { backgrounds = [] } = useEditorExtensions();
   const soundLibrary = useContext(SoundAssetReaderContext);
@@ -218,858 +140,1060 @@ function GlobalProperties() {
   const onUploadBackground = useContext(BackgroundUploadContext);
   const [uploadFailed, setUploadFailed] = useState(false);
 
-  const resolution = (config.resolution as VideoResolution) ?? deriveVideoResolution(config.width, config.height);
-  const aspect = (config.aspectRatio as VideoAspectRatio) ?? deriveVideoAspectRatio(config.width, config.height);
-
-  // Resolution + aspect drive width/height (short-edge convention).
-  // Resolution change scales the composition (same look, more pixels);
-  // aspect-ratio change only reshapes the frame (content is not scaled).
-  const applyDims = (res: VideoResolution, ar: VideoAspectRatio, scaleContent: boolean) => {
-    const { width, height } = computeVideoDimensions(res, ar);
-    dispatch({ type: "RESIZE_CANVAS", width, height, resolution: res, aspectRatio: ar, scaleContent });
-  };
+  const resolution =
+    VIDEO_RESOLUTIONS.find((v) => v === config.resolution) ?? deriveVideoResolution(config.width, config.height);
+  const aspect =
+    VIDEO_ASPECT_RATIOS.find((v) => v === config.aspectRatio) ?? deriveVideoAspectRatio(config.width, config.height);
 
   const fps = config.fps || 24;
-
+  const total = isEmptyComposition(config) ? 0 : calculateTotalFrames(config);
+  const preset = computeVideoDimensions(resolution, aspect);
+  const exactResolution = config.width === preset.width && config.height === preset.height;
   return (
     <>
-      <SectionTitle>{t("timeline.global")}</SectionTitle>
-      <PropRow label={t("timeline.resolution")}>
-        <SegmentedControl
-          options={VIDEO_RESOLUTIONS.map((r) => ({ value: r, label: r }))}
-          value={resolution}
-          onChange={(v) => applyDims(v as VideoResolution, aspect, true)}
-        />
-      </PropRow>
-      <PropRow label={t("timeline.aspectRatio")}>
-        <SegmentedControl
-          options={VIDEO_ASPECT_RATIOS.map((a) => ({ value: a, label: a }))}
-          value={aspect}
-          onChange={(v) => applyDims(resolution, v as VideoAspectRatio, false)}
-        />
-      </PropRow>
-      <PropRow label={t("timeline.fps")}>
-        <SegmentedControl
-          options={VIDEO_FPS_OPTIONS.map((f) => ({ value: String(f), label: String(f) }))}
-          value={String(fps)}
-          onChange={(v) => dispatch({ type: "SET_FPS", fps: Number(v) })}
-        />
-      </PropRow>
-      <PropRow label={t("timeline.background")}>
-        <ColorInput
-          value={config.background}
-          onChange={(v) => dispatch({ type: "UPDATE_GLOBAL", patch: { background: v } })}
-        />
-      </PropRow>
-      {/* Background image: Apple wallpaper presets + upload (overrides the color) */}
-      <div className="flex flex-wrap gap-1.5 px-3 pb-2 pl-[72px]">
-        <button
-          type="button"
-          title={t("timeline.backgroundNone")}
-          onClick={() => dispatch({ type: "UPDATE_GLOBAL", patch: { backgroundImage: "" } })}
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md border bg-muted text-[11px] text-muted-foreground dark:bg-white/[0.04] dark:text-white/40 ${
-            config.backgroundImage
-              ? "border-border"
-              : "border-primary ring-1 ring-primary/30"
-          }`}
-        >
-          ✕
-        </button>
-        {backgrounds.map((p) => (
-          <button
-            key={p.slug}
-            type="button"
-            title={p.label}
-            onClick={() =>
-              dispatch({ type: "UPDATE_GLOBAL", patch: { backgroundImage: p.url } })
-            }
-            style={{
-              backgroundImage: `url(${p.url})`,
-              backgroundSize: "cover",
-              backgroundPosition: "center",
+      <Section title={t("timeline.canvas")}>
+        <PropRow label={t("timeline.canvasAspect")}>
+          <SegmentedControl
+            options={VIDEO_ASPECT_RATIOS.map((value) => ({ value, label: value }))}
+            value={aspect}
+            onChange={(v) => {
+              const aspectRatio = v as VideoAspectRatio;
+              dispatch({
+                type: "RESIZE_CANVAS",
+                aspectRatio,
+                resolution: config.resolution,
+                ...dimensionsForAspect(config.width, config.height, aspectRatio),
+              });
             }}
-            className={`h-9 w-9 shrink-0 rounded-md border transition-all ${
-              config.backgroundImage === p.url
-                ? "border-primary ring-1 ring-primary/30"
-                : "border-border hover:border-input dark:hover:border-white/[0.25]"
-            }`}
           />
-        ))}
-        {onUploadBackground && (
-          <label
-            title={t("timeline.backgroundUpload")}
-            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed border-input text-muted-foreground transition-colors hover:border-primary hover:text-primary dark:border-white/[0.15] dark:text-white/40"
-          >
-            <Upload className="h-4 w-4" />
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (!file) return;
-                setUploadFailed(false);
-                try {
-                  const url = await onUploadBackground(file);
-                  if (url) {
-                    dispatch({ type: "UPDATE_GLOBAL", patch: { backgroundImage: url } });
-                  } else {
-                    setUploadFailed(true);
-                  }
-                } catch {
-                  setUploadFailed(true);
-                }
-              }}
-            />
-          </label>
+        </PropRow>
+        <PropRow label={t("timeline.resolution")}>
+          <SegmentedControl
+            options={VIDEO_RESOLUTIONS.map((value) => ({ value, label: value }))}
+            value={exactResolution ? resolution : ""}
+            onChange={(v) =>
+              dispatch({
+                type: "RESIZE_CANVAS",
+                resolution: v,
+                aspectRatio: aspect,
+                ...computeVideoDimensions(v as VideoResolution, aspect),
+                scaleContent: true,
+              })
+            }
+          />
+        </PropRow>
+        <PropRow label={t("timeline.canvasSize")}>
+          {config.width} × {config.height} px
+        </PropRow>
+        <PropRow label={t("timeline.fps")}>
+          <SegmentedControl
+            options={VIDEO_FPS_OPTIONS.map((f) => ({ value: String(f), label: f + " fps" }))}
+            value={String(fps)}
+            onChange={(v) => dispatch({ type: "SET_FPS", fps: Number(v) })}
+          />
+        </PropRow>
+      </Section>
+      <Section title={t("timeline.background")}>
+        <PropRow label={t("timeline.canvasColor")}>
+          <ColorInput
+            label={t("timeline.canvasColor")}
+            value={config.background}
+            onChange={(background) => dispatch({ type: "UPDATE_GLOBAL", patch: { background } })}
+          />
+        </PropRow>
+        <PropRow label={t("timeline.canvasImage")}>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              title={t("timeline.backgroundNone")}
+              onClick={() => dispatch({ type: "UPDATE_GLOBAL", patch: { backgroundImage: "" } })}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md border bg-muted text-[11px] text-muted-foreground dark:bg-white/[0.04] dark:text-white/40 ${
+                config.backgroundImage ? "border-border" : "border-primary ring-1 ring-primary/30"
+              }`}
+            >
+              ✕
+            </button>
+            {backgrounds.map((p) => (
+              <button
+                key={p.slug}
+                type="button"
+                title={p.label}
+                onClick={() => dispatch({ type: "UPDATE_GLOBAL", patch: { backgroundImage: p.url } })}
+                style={{
+                  backgroundImage: `url(${p.url})`,
+                  backgroundSize: "cover",
+                  backgroundPosition: "center",
+                }}
+                className={`h-9 w-9 shrink-0 rounded-md border transition-all ${
+                  config.backgroundImage === p.url
+                    ? "border-primary ring-1 ring-primary/30"
+                    : "border-border hover:border-input dark:hover:border-white/[0.25]"
+                }`}
+              />
+            ))}
+            {onUploadBackground && (
+              <label
+                title={t("timeline.backgroundUpload")}
+                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed border-input text-muted-foreground transition-colors hover:border-primary hover:text-primary dark:border-white/[0.15] dark:text-white/40"
+              >
+                <Upload className="h-4 w-4" />
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setUploadFailed(false);
+                    try {
+                      const url = await onUploadBackground(file);
+                      if (url) {
+                        dispatch({ type: "UPDATE_GLOBAL", patch: { backgroundImage: url } });
+                      } else {
+                        setUploadFailed(true);
+                      }
+                    } catch {
+                      setUploadFailed(true);
+                    }
+                  }}
+                />
+              </label>
+            )}
+          </div>
+        </PropRow>
+        {uploadFailed && (
+          <p className="px-3 pb-2 text-xs text-destructive" role="alert">
+            {t("timeline.backgroundUploadFailed")}
+          </p>
         )}
-      </div>
-      {uploadFailed && <p className="px-3 pb-2 text-xs text-destructive" role="alert">{t("timeline.backgroundUploadFailed")}</p>}
-      <SoundLibrary
-        library={soundLibrary}
-        upload={onUploadBackground}
-        dispatch={dispatch}
-        frame={state.currentFrame}
-        getFrame={() => state.isPlaying ? getPlaybackClockFrame() : state.currentFrame}
-        isPlaying={state.isPlaying}
-        fps={fps}
-      />
+      </Section>
+      <Section title={t("timeline.projectInfo")}>
+        <PropRow label={t("timeline.clipDuration")}>
+          {formatTimecode(total, fps)}
+          <span className="ml-auto text-muted-foreground">
+            {total} {t("timeline.unitFrame")}
+          </span>
+        </PropRow>
+        <PropRow label={t("timeline.projectLayers")}>
+          {config.elements.length + (config.audioTracks?.length ?? 0)}
+        </PropRow>
+        {soundLibrary?.source === "project" && (
+          <PropRow label={t("timeline.saveLocation")}>{t("timeline.browserStorage")}</PropRow>
+        )}
+      </Section>
+      {showLibrary && (
+        <SoundLibrary
+          library={soundLibrary}
+          upload={onUploadBackground}
+          dispatch={dispatch}
+          frame={state.currentFrame}
+          getFrame={() => (state.isPlaying ? getPlaybackClockFrame() : state.currentFrame)}
+          isPlaying={state.isPlaying}
+          fps={fps}
+        />
+      )}
     </>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Element properties
-// ---------------------------------------------------------------------------
-
-type ElementTab = "basic" | "animation" | "effects";
-
-const ElementTabContext = createContext<{ active: ElementTab; setActive: (t: ElementTab) => void }>({
-  active: "basic",
-  setActive: () => {},
-});
-
-/** Renders inline tab buttons — meant to be placed in the header row */
-function ElementTabBarSlot({ media }: { media: boolean }) {
-  const { active, setActive } = useContext(ElementTabContext);
-  const t = useScopedI18n("editor");
-  const tabs: { key: ElementTab; label: string }[] = [
-    { key: "basic", label: t("timeline.basic") },
-    { key: "animation", label: t("timeline.animation") },
-  ];
-  if (media) tabs.push({ key: "effects", label: t("timeline.clipEffects") });
-  return (
-    <div className="flex flex-1 h-full">
-      {tabs.map((tab) => (
-        <button
-          key={tab.key}
-          type="button"
-          onClick={() => setActive(tab.key)}
-          className={`flex-1 h-full text-xs font-medium transition-colors ${
-            active === tab.key
-              ? "text-primary border-b-2 border-primary"
-              : "text-muted-foreground hover:text-foreground/90 dark:hover:text-white/60"
-          }`}
-        >
-          {tab.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function ElementProperties() {
-  const { state, dispatch } = useEditorState();
-  const selectedElement = useSelectedElement();
-  const base = selectedElement ? resolveSubtitleElement(selectedElement, state.config.subtitleStyle) : null;
-  const local = state.currentFrame - (base?.from ?? 0);
-  const element = base?.keyframes ? { ...base, ...animatedRect(base, local), opacity: valueAtFrame(base, "opacity", local) } : base;
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const { active: activeTab } = useContext(ElementTabContext);
-  const t = useScopedI18n("editor");
-  // Canvas-backed mode: appearance (text styling, shape fills) is edited
-  // directly on the canvas — the panel only exposes video-specific props.
-  const canvasBacked = useIsCanvasBacked();
-  const [sourceDuration, setSourceDuration] = useState<number | null>(null);
-  const [sourceError, setSourceError] = useState(false);
-  const source = element?.type === "video" ? element.src : undefined;
-  useEffect(() => {
-    setSourceDuration(null); setSourceError(false);
-    if (!source || canvasBacked) return;
-    const video = document.createElement("video");
-    let active = true;
-    sourceVideoDuration(video, source).then((seconds) => { if (active) setSourceDuration(seconds); }).catch(() => { if (active) setSourceError(true); });
-    return () => { active = false; releaseSourceFrameReader(video); };
-  }, [source, canvasBacked]);
-
-  if (!element) return null;
-
-  const update = (patch: Partial<Element>) => {
-    dispatch({
-      type: "UPDATE_ELEMENT",
-      elementId: element.id,
-      patch,
-      ...(base?.keyframes && local >= 0 && local < element.duration ? { atFrame: state.currentFrame } : {}),
-    });
+function ElementAnimation({ element, update }: { element: Element; update: Edit }) {
+  const canvas = useIsCanvasBacked();
+  const t = useVideoEditorI18n();
+  const [view, setView] = useState("inOutMotion");
+  const nav = useRef<HTMLDivElement>(null);
+  const show = (next: string) => {
+    nav.current?.closest(".tve-inspector-body")?.scrollTo({ top: 0 });
+    setView(next);
   };
-
   return (
     <>
-      {activeTab === "basic" && (
-        <>
-          {/* Common properties */}
-          <SectionTitle>{t("timeline.element")}</SectionTitle>
-          <PropRow label={t("timeline.name")}>
-            <input
-              type="text"
-              value={element.name}
-              onChange={(e) => update({ name: e.target.value })}
-              className="h-7 w-full px-2 rounded-md bg-muted border border-border text-sm text-foreground focus-visible:border-ring transition-all duration-150"
-            />
-          </PropRow>
-          <PropRow label={t("timeline.opacity")}>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={element.opacity}
-              onChange={(e) => update({ opacity: Number(e.target.value) })}
-              className="w-full h-1 accent-primary"
-            />
-          </PropRow>
-
-          {!canvasBacked && (element.type === "image" || element.type === "video") && <SourceCropControls key={element.id} element={element} />}
-          {!canvasBacked && element.type === "video" && <SourceCutComparison />}
-
-          {/* Type-specific properties */}
-          {element.type === "text" && !canvasBacked && (
-            <>
-              <SubtitleStyleControls key={element.id} element={element} />
-              <NarrationControls key={`narration-${element.id}`} line={element}/>
-              <SectionTitle>{t("timeline.sectionText")}</SectionTitle>
-              <div className="px-3 py-1.5">
-                <textarea
-                  value={element.content}
-                  onChange={(e) => update({ content: e.target.value })}
-                  rows={3}
-                  className="w-full px-2 py-1.5 rounded-md bg-muted border border-border text-sm text-foreground resize-none focus-visible:border-ring transition-all duration-150"
-                />
-              </div>
-              <PropRow label={t("timeline.size")}>
-                <NumberInput
-                  ariaLabel={t("timeline.size")}
-                  value={element.fontSize}
-                  onChange={(v) => update({ fontSize: v })}
-                  min={8}
-                  max={200}
-                />
-              </PropRow>
-              <PropRow label={t("timeline.weight")}>
-                <NumberInput
-                  value={element.fontWeight}
-                  onChange={(v) => update({ fontWeight: v })}
-                  min={100}
-                  max={900}
-                  step={100}
-                />
-              </PropRow>
-              <PropRow label={t("timeline.color")}>
-                <ColorInput
-                  value={element.color}
-                  onChange={(v) => update({ color: v })}
-                />
-              </PropRow>
-              <PropRow label={t("timeline.align")}>
-                <div className="flex gap-1">
-                  {(["left", "center", "right"] as const).map((align) => (
-                    <button
-                      key={t(`timeline.align${align[0].toUpperCase()}${align.slice(1)}`)}
-                      type="button"
-                      onClick={() => update({ textAlign: align })}
-                      className={`flex-1 h-7 rounded-md text-xs transition-colors ${
-                        element.textAlign === align
-                          ? "bg-primary/20 text-primary"
-                          : "bg-muted text-muted-foreground hover:bg-accent"
-                      }`}
-                    >
-                      {t(`timeline.align${align[0].toUpperCase()}${align.slice(1)}`)}
-                    </button>
-                  ))}
-                </div>
-              </PropRow>
-            </>
-          )}
-
-          {element.type === "image" && (
-            <>
-              <SectionTitle>{t("timeline.sectionImage")}</SectionTitle>
-              {!canvasBacked && <ReplaceClipMedia key={element.id + element.src} accept="image/*" replace={src => update({ src, coverSrc: undefined })} />}
-              <PropRow label={t("timeline.fit")}>
-                <div className="flex gap-1">
-                  {(["cover", "contain", "fill"] as const).map((fit) => (
-                    <button
-                      key={t(`timeline.fit${fit[0].toUpperCase()}${fit.slice(1)}`)}
-                      type="button"
-                      onClick={() => update({ objectFit: fit })}
-                      className={`flex-1 h-7 rounded-md text-xs transition-colors ${
-                        element.objectFit === fit
-                          ? "bg-primary/20 text-primary"
-                          : "bg-muted text-muted-foreground hover:bg-accent"
-                      }`}
-                    >
-                      {t(`timeline.fit${fit[0].toUpperCase()}${fit.slice(1)}`)}
-                    </button>
-                  ))}
-                </div>
-              </PropRow>
-              <div className="px-3 pt-1.5 flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => update({ x: 0, y: 0, width: state.config.width, height: state.config.height })}
-                  className="flex-1 h-7 rounded-md bg-muted border border-border text-xs text-muted-foreground hover:text-foreground dark:hover:text-white/80 hover:bg-accent transition-all flex items-center justify-center gap-1"
-                >
-                  <Maximize className="h-3 w-3" />
-                  {t("timeline.fillFrame")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: "RESET_ELEMENT_POSITION", elementId: element.id })}
-                  className="flex-1 h-7 rounded-md bg-muted border border-border text-xs text-muted-foreground hover:text-foreground dark:hover:text-white/80 hover:bg-accent transition-all flex items-center justify-center gap-1"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  {t("timeline.resetWindow")}
-                </button>
-              </div>
-            </>
-          )}
-
-          {element.type === "video" && (
-            <>
-              {!canvasBacked && <>
-                <PropRow label={t("timeline.sourceInFrame")}><input aria-label={t("timeline.sourceInFrame")} type="number" min={0} value={element.trimStart} onChange={(event) => { const start = Number(event.target.value); const end = element.trimStart + element.duration * element.playbackRate; dispatch({ type: "TRIM_ELEMENT", elementId: element.id, from: element.from, trimStart: start, duration: Math.floor((end - start) / element.playbackRate), ...(sourceDuration === null ? {} : { sourceDurationFrames: sourceDuration * state.config.fps }) }); }} className="w-full rounded border border-border bg-background px-1" /></PropRow>
-                <PropRow label={t("timeline.sourceOutFrame")}><input aria-label={t("timeline.sourceOutFrame")} type="number" min={element.trimStart} max={sourceDuration === null ? element.trimStart + element.duration * element.playbackRate : sourceDuration * state.config.fps} value={element.trimStart + element.duration * element.playbackRate} onChange={(event) => dispatch({ type: "TRIM_ELEMENT", elementId: element.id, from: element.from, trimStart: element.trimStart, duration: Math.floor((Number(event.target.value) - element.trimStart) / element.playbackRate), ...(sourceDuration === null ? {} : { sourceDurationFrames: sourceDuration * state.config.fps }) })} className="w-full rounded border border-border bg-background px-1" /></PropRow>
-                {sourceError && <p className="px-3 text-xs text-muted-foreground">{t("timeline.sourceMetadataUnavailable")}</p>}
-              </>}
-              <SectionTitle>{t("timeline.sectionVideo")}</SectionTitle>
-              {!canvasBacked && <ClipTimeControls element={element} />}
-              {!canvasBacked && <SpeedCurveControls element={element} />}
-              {!canvasBacked && <StabilizationControls element={element} />}
-              <PropRow label={t("timeline.speed")}>
-                <NumberInput
-                  ariaLabel={t("timeline.speed")}
-                  value={element.playbackRate}
-                  onChange={(v) => update({ playbackRate: v, duration: Math.max(1, Math.round(element.duration * element.playbackRate / v)) })}
-                  min={0.25}
-                  max={4}
-                  step={0.25}
-                />
-              </PropRow>
-              <PropRow label={t("timeline.volume")}>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={element.volume}
-                  disabled={Boolean(element.linkedAudioId)}
-                  onChange={(e) => update({ volume: Number(e.target.value) })}
-                  className="w-full h-1 accent-primary"
-                />
-              </PropRow>
-              <VideoAudioControls element={element} dispatch={dispatch} t={t} />
-              <LoudnessControl key={element.id} clip={state.config.audioTracks?.find((audio) => audio.id === element.linkedAudioId) ?? element} />
-              {!canvasBacked&&<AudioTreatmentControls clip={state.config.audioTracks?.find(a=>a.id===element.linkedAudioId)??element}/>}
-              <RecognizedCaptionsControl clip={state.config.audioTracks?.find((audio) => audio.id === element.linkedAudioId) ?? element} />
-              {!canvasBacked&&<SpeechCutControls clip={element.audioLinked!==false?(state.config.audioTracks?.find(a=>a.id===element.linkedAudioId)??element):element}/>}
-              <PropRow label={t("timeline.fit")}>
-                <div className="flex gap-1">
-                  {(["cover", "contain", "fill"] as const).map((fit) => (
-                    <button
-                      key={t(`timeline.fit${fit[0].toUpperCase()}${fit.slice(1)}`)}
-                      type="button"
-                      onClick={() => update({ objectFit: fit })}
-                      className={`flex-1 h-7 rounded-md text-xs transition-colors ${
-                        element.objectFit === fit
-                          ? "bg-primary/20 text-primary"
-                          : "bg-muted text-muted-foreground hover:bg-accent"
-                      }`}
-                    >
-                      {t(`timeline.fit${fit[0].toUpperCase()}${fit.slice(1)}`)}
-                    </button>
-                  ))}
-                </div>
-              </PropRow>
-              <div className="px-3 pt-1.5 flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => update({ x: 0, y: 0, width: state.config.width, height: state.config.height })}
-                  className="flex-1 h-7 rounded-md bg-muted border border-border text-xs text-muted-foreground hover:text-foreground dark:hover:text-white/80 hover:bg-accent transition-all flex items-center justify-center gap-1"
-                >
-                  <Maximize className="h-3 w-3" />
-                  {t("timeline.fillFrame")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: "RESET_ELEMENT_POSITION", elementId: element.id })}
-                  className="flex-1 h-7 rounded-md bg-muted border border-border text-xs text-muted-foreground hover:text-foreground dark:hover:text-white/80 hover:bg-accent transition-all flex items-center justify-center gap-1"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  {t("timeline.resetWindow")}
-                </button>
-              </div>
-            </>
-          )}
-
-          {element.type === "component" && (
-            <>
-              <SectionTitle>{t("timeline.sectionComponent")}</SectionTitle>
-              <PropRow label="componentId">
-                <select
-                  value={(element as { componentId: string }).componentId}
-                  onChange={(e) => update({ componentId: e.target.value } as Partial<Element>)}
-                  className="h-7 w-full px-2 rounded-md bg-muted border border-border text-xs text-foreground focus-visible:border-ring transition-all duration-150"
-                >
-                  {Object.keys(componentRegistry).map((id) => (
-                    <option key={id} value={id}>{id}</option>
-                  ))}
-                </select>
-              </PropRow>
-            </>
-          )}
-
-          {element.type === "shape" && !canvasBacked && (
-            <>
-              <SectionTitle>{t("timeline.sectionShape")}</SectionTitle>
-              <PropRow label={t("timeline.type")}>
-                <div className="flex gap-1">
-                  {(["rectangle", "circle"] as const).map((s) => (
-                    <button
-                      key={t(`timeline.shape${s[0].toUpperCase()}${s.slice(1)}`)}
-                      type="button"
-                      onClick={() => update({ shape: s })}
-                      className={`flex-1 h-7 rounded-md text-xs transition-colors ${
-                        element.shape === s
-                          ? "bg-primary/20 text-primary"
-                          : "bg-muted text-muted-foreground hover:bg-accent"
-                      }`}
-                    >
-                      {t(`timeline.shape${s[0].toUpperCase()}${s.slice(1)}`)}
-                    </button>
-                  ))}
-                </div>
-              </PropRow>
-              <PropRow label={t("timeline.fill")}>
-                <ColorInput
-                  value={element.fill}
-                  onChange={(v) => update({ fill: v })}
-                />
-              </PropRow>
-              <PropRow label={t("timeline.radius")}>
-                <NumberInput
-                  value={element.borderRadius}
-                  onChange={(v) => update({ borderRadius: v })}
-                  min={0}
-                />
-              </PropRow>
-            </>
-          )}
-
-          {/* Advanced section */}
-          <button
-            type="button"
-            onClick={() => setShowAdvanced(!showAdvanced)}
-            className="flex items-center gap-1.5 px-3 py-2 mx-3 my-1 rounded-md text-xs text-muted-foreground/70 hover:text-muted-foreground dark:hover:text-white/50 hover:bg-accent cursor-pointer transition-all duration-200"
-          >
-            <ChevronRight
-              className={`h-3 w-3 transition-transform duration-200 ${showAdvanced ? "rotate-90" : ""}`}
-            />
-            {t("timeline.advanced")}
-          </button>
-
-          {showAdvanced && (
-            <>
-              <SectionTitle>{t("timeline.position")}</SectionTitle>
-              {(element.type === "video" || element.type === "image") && (() => {
-                const original = state._originalRects.get(element.id) ?? element;
-                const percentage = original.width > 0 ? Math.round(element.width / original.width * 100) : 100;
-                return <PropRow label={t("timeline.scalePercent")}><NumberInput ariaLabel={t("timeline.scalePercent")} value={percentage} min={1} onChange={(value) => update({ width: original.width * value / 100, height: original.height * value / 100 })} /></PropRow>;
-              })()}
-              <div className="flex gap-1 px-3 py-1">
-                <button type="button" className="rounded border border-border px-2 py-1 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => update({ x: (state.config.width - element.width) / 2 })}>{t("timeline.centerHorizontal")}</button>
-                <button type="button" className="rounded border border-border px-2 py-1 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => update({ y: (state.config.height - element.height) / 2 })}>{t("timeline.centerVertical")}</button>
-              </div>
-              <div className="flex flex-wrap gap-1 px-3 py-1">
-                <button type="button" className="rounded border border-border px-2 py-1 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => update({ x: 0 })}>{t("timeline.alignLeft")}</button>
-                <button type="button" className="rounded border border-border px-2 py-1 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => update({ x: state.config.width - element.width })}>{t("timeline.alignRight")}</button>
-                <button type="button" className="rounded border border-border px-2 py-1 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => update({ y: 0 })}>{t("timeline.alignTop")}</button>
-                <button type="button" className="rounded border border-border px-2 py-1 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => update({ y: state.config.height - element.height })}>{t("timeline.alignBottom")}</button>
-              </div>
-              <PropRow label="X">
-                <NumberInput
-                  value={element.x}
-                  onChange={(v) => update({ x: v })}
-                />
-              </PropRow>
-              <PropRow label="Y">
-                <NumberInput
-                  value={element.y}
-                  onChange={(v) => update({ y: v })}
-                />
-              </PropRow>
-              <PropRow label="W">
-                <NumberInput
-                  value={element.width}
-                  onChange={(v) => update({ width: v })}
-                />
-              </PropRow>
-              <PropRow label="H">
-                <NumberInput
-                  value={element.height}
-                  onChange={(v) => update({ height: v })}
-                />
-              </PropRow>
-
-              <SectionTitle>{t("timeline.timing")}</SectionTitle>
-              <PropRow label={t("timeline.start")}>
-                <NumberInput
-                  value={element.from}
-                  onChange={(v) => update({ from: v })}
-                  min={0}
-                />
-              </PropRow>
-              <PropRow label={t("timeline.duration")}>
-                <NumberInput
-                  value={element.duration}
-                  onChange={(v) => update({ duration: v })}
-                  min={1}
-                />
-              </PropRow>
-            </>
-          )}
-        </>
+      {!canvas && (
+        <div ref={nav} className="tve-block tve-anim-nav">
+          <SegmentedControl
+            options={["inOutMotion", "motionStyles", "keyframes"].map((value) => ({ value, label: t(value) }))}
+            value={view}
+            onChange={show}
+          />
+        </div>
       )}
-
-      {activeTab === "effects" && base && (base.type === "image" || base.type === "video") && <ClipEffectControls key={base.id} clip={base} />}
-      {activeTab === "animation" && <>
-        {!canvasBacked && base && <KeyframeControls element={base} />}
-        {!canvasBacked && base && <MotionPresetControls element={base} />}
+      {canvas || view === "inOutMotion" ? (
         <AnimationProperties target={element} onChange={update} />
-      </>}
-
+      ) : view === "motionStyles" ? (
+        <MotionPresetControls element={element} onApply={() => show("keyframes")} />
+      ) : (
+        <KeyframeControls element={element} />
+      )}
     </>
   );
 }
 
-function AnimationProperties({ target, onChange }: {
+function AnimationProperties({
+  target,
+  onChange,
+}: {
   target: { enter?: Animation; exit?: Animation; duration: number };
   onChange: (patch: { enter?: Animation; exit?: Animation }) => void;
 }) {
-  const t = useScopedI18n("editor");
+  const t = useVideoEditorI18n();
+  const {
+    state: {
+      config: { fps },
+    },
+  } = useEditorState();
   return (
     <>
-      <SectionTitle>{t("timeline.enterAnimation")}</SectionTitle>
-      <AnimationPresets
-        mode="enter"
-        selected={target.enter}
-        onSelect={(anim: Animation) => onChange({ enter: { ...anim, duration: Math.min(anim.duration, target.duration) } })}
-      />
-      {target.enter && target.enter.type !== "none" && (
-        <PropRow label={t("timeline.duration")}>
-          <NumberInput
-            ariaLabel={t("timeline.enterDuration")}
-            max={target.duration}
-            value={target.enter.duration}
-            onChange={(duration) => onChange({ enter: { ...target.enter!, duration } })}
-            min={1}
-          />
-        </PropRow>
-      )}
-      {target.enter && target.enter.type !== "none" && <AnimationParameters animation={target.enter} mode="enter" onChange={(animation) => onChange({ enter: animation })} />}
-      <SectionTitle>{t("timeline.exitAnimation")}</SectionTitle>
-      <AnimationPresets
-        mode="exit"
-        selected={target.exit}
-        onSelect={(anim: Animation) => onChange({ exit: { ...anim, duration: Math.min(anim.duration, target.duration) } })}
-      />
-      {target.exit && target.exit.type !== "none" && (
-        <PropRow label={t("timeline.duration")}>
-          <NumberInput
-            ariaLabel={t("timeline.exitDuration")}
-            max={target.duration}
-            value={target.exit.duration}
-            onChange={(duration) => onChange({ exit: { ...target.exit!, duration } })}
-            min={1}
-          />
-        </PropRow>
-      )}
-      {target.exit && target.exit.type !== "none" && <AnimationParameters animation={target.exit} mode="exit" onChange={(animation) => onChange({ exit: animation })} />}
+      {(["enter", "exit"] as const).map((mode) => {
+        const anim = target[mode];
+        const update = (value: Animation) => onChange({ [mode]: value });
+        return (
+          <Section key={mode} title={t(mode + "Animation")}>
+            <AnimationPresets
+              mode={mode}
+              selected={anim}
+              onSelect={(value) => update({ ...value, duration: Math.min(value.duration, target.duration) })}
+            />
+            {anim && anim.type !== "none" && (
+              <>
+                <PropRow label={t("duration")}>
+                  <Parameter
+                    fps={fps}
+                    label={t(mode + "Duration")}
+                    min={1}
+                    max={target.duration}
+                    value={anim.duration}
+                    onChange={(duration) => update({ ...anim, duration })}
+                  />
+                </PropRow>
+                {(anim.type === "slideIn" || anim.type === "slideOut") && (
+                  <PropRow label={t("direction")}>
+                    <select
+                      aria-label={t(mode + "Direction")}
+                      value={anim.direction ?? "left"}
+                      className="w-full"
+                      onChange={(event) =>
+                        update({ ...anim, direction: event.target.value as Animation["direction"] })
+                      }
+                    >
+                      {(["left", "right", "up", "down"] as const).map((direction) => (
+                        <option key={direction} value={direction}>
+                          {t("animation" + direction[0].toUpperCase() + direction.slice(1))}
+                        </option>
+                      ))}
+                    </select>
+                  </PropRow>
+                )}
+                <PropRow label={t("easing")}>
+                  <select
+                    aria-label={t(mode + "Easing")}
+                    value={anim.easing}
+                    className="w-full"
+                    onChange={(event) => update({ ...anim, easing: event.target.value as Animation["easing"] })}
+                  >
+                    {Object.entries({
+                      linear: "easingLinear",
+                      easeIn: "easingIn",
+                      easeOut: "easingOut",
+                      spring: "easingSpring",
+                    }).map(([value, key]) => (
+                      <option key={value} value={value}>
+                        {t(key)}
+                      </option>
+                    ))}
+                  </select>
+                </PropRow>
+              </>
+            )}
+          </Section>
+        );
+      })}
     </>
   );
 }
 
-function AnimationParameters({ animation, mode, onChange }: { animation: Animation; mode: "enter" | "exit"; onChange: (animation: Animation) => void }) {
-  const t = useScopedI18n("editor");
-  return <div className="space-y-1 px-3 py-1 text-xs">
-    {(animation.type === "slideIn" || animation.type === "slideOut") && <select aria-label={mode === "enter" ? t("timeline.enterDirection") : t("timeline.exitDirection")} value={animation.direction ?? "left"} onChange={(event) => onChange({ ...animation, direction: event.target.value as NonNullable<Animation["direction"]> })} className="w-full rounded border border-border bg-background">{(["left", "right", "up", "down"] as const).map((direction) => <option key={direction} value={direction}>{t({ left: "timeline.animationLeft", right: "timeline.animationRight", up: "timeline.animationUp", down: "timeline.animationDown" }[direction])}</option>)}</select>}
-    <select aria-label={mode === "enter" ? t("timeline.enterEasing") : t("timeline.exitEasing")} value={animation.easing} onChange={(event) => onChange({ ...animation, easing: event.target.value as Animation["easing"] })} className="w-full rounded border border-border bg-background">{(["linear", "easeIn", "easeOut", "spring"] as const).map((easing) => <option key={easing} value={easing}>{t({ linear: "timeline.easingLinear", easeIn: "timeline.easingIn", easeOut: "timeline.easingOut", spring: "timeline.easingSpring" }[easing])}</option>)}</select>
-  </div>;
+type Edit = (patch: Partial<Element>) => void;
+
+function Timing({
+  clip,
+  update,
+}: {
+  clip: Element | AudioTrack | GroupInfo;
+  update: (p: { from?: number; duration?: number }) => void;
+}) {
+  const t = useVideoEditorI18n();
+  const {
+    state: { config },
+  } = useEditorState();
+  const { fps } = config;
+  const max = Math.max(calculateTotalFrames(config), fps * 10);
+  const canvas = useIsCanvasBacked();
+  const video = "type" in clip && clip.type === "video" && !canvas ? clip : undefined;
+  return (
+    <Section
+      title={t(video ? "sourceTiming" : "timing")}
+      collapsed
+      hint={(clip.duration / fps).toFixed(2) + " " + t("unitSecond")}
+    >
+      <Numeric
+        label={t("startTime")}
+        fps={fps}
+        value={clip.from}
+        min={0}
+        max={max}
+        soft
+        onChange={(from) => update({ from })}
+      />
+      {video ? (
+        <SourceTiming clip={video} />
+      ) : (
+        <Numeric
+          label={t("clipDuration")}
+          fps={fps}
+          value={clip.duration}
+          min={1}
+          max={max}
+          soft
+          onChange={(duration) => update({ duration })}
+        />
+      )}
+    </Section>
+  );
 }
 
-// ---------------------------------------------------------------------------
-// Group properties
-// ---------------------------------------------------------------------------
-
-function GroupProperties() {
-  const { state, dispatch } = useEditorState();
-  const group = useSelectedGroup();
-  const { active: activeTab } = useContext(ElementTabContext);
-  const t = useScopedI18n("editor");
-
-  if (!group) return <GlobalProperties />;
-
-  const update = (patch: Partial<GroupInfo>) => {
-    dispatch({ type: "UPDATE_GROUP", groupId: group.id, patch });
-  };
-
+function SourceTiming({ clip }: { clip: VideoElement }) {
+  const {
+    state: { config, previewing },
+    dispatch,
+  } = useEditorState();
+  const { fps } = config;
+  const t = useVideoEditorI18n();
+  const [length, setLength] = useState<number>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const video = document.createElement("video");
+    let active = true;
+    setLength(undefined);
+    setFailed(false);
+    sourceVideoDuration(video, clip.src)
+      .then((seconds) => {
+        if (active && Number.isFinite(seconds)) setLength(seconds * fps);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+      releaseSourceFrameReader(video);
+    };
+  }, [clip.src, fps]);
+  const { trimStart, playbackRate: rate } = clip;
+  const end = trimStart + clip.duration * rate;
+  // Use the committed source window as the reference while dragging. Repeated
+  // frame rounding at fractional playback speeds must not move the far edge.
+  const reference = useRef(end);
+  useEffect(() => {
+    if (!previewing) reference.current = end;
+  }, [previewing, end]);
+  const next = config.elements
+    .filter((e) => e.id !== clip.id && (e.trackId ?? "V1") === (clip.trackId ?? "V1") && e.from > clip.from)
+    .reduce((first, e) => Math.min(first, e.from - clip.from), Infinity);
+  const limit = length ?? reference.current;
+  const maximum = Math.min(next, Math.floor((limit - trimStart) / rate));
+  const trim = (a: number, duration: number) =>
+    dispatch({
+      type: "TRIM_ELEMENT",
+      elementId: clip.id,
+      from: clip.from,
+      trimStart: a,
+      duration: Math.max(1, Math.floor(duration + 1e-7)),
+      sourceDurationFrames: limit,
+    });
   return (
     <>
-      {activeTab === "basic" && (
-        <>
-          <SectionTitle>{t("timeline.group")}</SectionTitle>
-          <PropRow label={t("timeline.name")}>
-            <input
-              type="text"
-              value={group.name}
-              onChange={(e) => update({ name: e.target.value })}
-              className="h-7 w-full px-2 rounded-md bg-muted border border-border text-sm text-foreground focus-visible:border-ring transition-all duration-150"
+      <Numeric
+        label={t("clipDuration")}
+        fps={fps}
+        value={clip.duration}
+        min={1}
+        max={Math.max(1, maximum)}
+        onChange={(v) => trim(trimStart, v)}
+      />
+      <Numeric
+        label={t("sourceIn")}
+        min={Math.max(0, Math.ceil(reference.current - next * rate))}
+        max={Math.floor(reference.current - rate)}
+        fps={fps}
+        value={trimStart}
+        onChange={(v) => trim(v, (reference.current - v) / rate)}
+      />
+      <Numeric
+        label={t("sourceOut")}
+        min={Math.ceil(trimStart + rate)}
+        max={Math.floor(Math.min(limit, trimStart + next * rate))}
+        fps={fps}
+        value={end}
+        onChange={(v) => trim(trimStart, (v - trimStart) / rate)}
+      />
+      {failed && <p className="tve-note">{t("sourceMetadataUnavailable")}</p>}
+      <SourceCutComparison />
+    </>
+  );
+}
+
+function TextContent({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const t = useVideoEditorI18n();
+  const gesture = useContext(GestureContext);
+  const owner = useRef(Symbol()).current;
+  const original = useRef(value);
+  useEffect(() => () => gesture?.end(owner, false), [gesture, owner]);
+  return (
+    <textarea
+      className="tve-text"
+      rows={3}
+      aria-label={t("contentLabel")}
+      value={value}
+      onFocus={() => {
+        original.current = value;
+      }}
+      onChange={(e) => {
+        const next = e.currentTarget.value;
+        if (gesture) gesture.preview(owner, () => onChange(next));
+        else onChange(next);
+      }}
+      onBlur={() => gesture?.end(owner, value !== original.current)}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          gesture?.end(owner, false);
+          e.currentTarget.blur();
+        }
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) e.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+function Appearance({ element, update }: { element: Element; update: Edit }) {
+  const t = useVideoEditorI18n();
+  const {
+    state: { config },
+  } = useEditorState();
+  if (element.type === "shape")
+    return (
+      <Section title={t("sectionShape")}>
+        <PropRow label={t("type")}>
+          <SegmentedControl
+            options={["rectangle", "circle", "line"].map((value) => ({ value, label: t(value) }))}
+            value={element.shape}
+            onChange={(shape) => update({ shape: shape as typeof element.shape })}
+          />
+        </PropRow>
+        <PropRow label={t("fill")}>
+          <ColorInput label={t("fill")} value={element.fill} onChange={(fill) => update({ fill })} />
+        </PropRow>
+        {element.shape === "rectangle" && (
+          <Numeric
+            label={t("radius")}
+            min={0}
+            max={Math.ceil(Math.min(element.width, element.height) / 2)}
+            value={element.borderRadius}
+            unit="px"
+            onChange={(borderRadius) => update({ borderRadius })}
+          />
+        )}
+      </Section>
+    );
+  if (element.type === "component")
+    return (
+      <PropRow label={t("sectionComponent")}>
+        <select
+          className="w-full"
+          value={element.componentId}
+          onChange={(e) => update({ componentId: e.target.value })}
+        >
+          {Object.keys(componentRegistry).map((id) => (
+            <option key={id}>{id}</option>
+          ))}
+        </select>
+      </PropRow>
+    );
+  if (element.type !== "text") return null;
+  return (
+    <>
+      <Section title={t("sectionText")}>
+        <TextContent value={element.content} onChange={(content) => update({ content })} />
+        <div className="tve-buttons">
+          {(["heading", "subheading", "corner"] as const).map((id, i) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() =>
+                update({
+                  fontWeight: [700, 500, 500][i],
+                  fontSize: Math.round(config.height * [0.12, 0.08, 0.05][i]),
+                  textAlign: i === 2 ? "left" : "center",
+                })
+              }
+            >
+              {t(id)}
+            </button>
+          ))}
+        </div>
+        <PropRow label={t("fontFamily")}>
+          <select
+            className="w-full"
+            aria-label={t("fontFamily")}
+            value={element.fontFamily}
+            onChange={(e) => update({ fontFamily: e.target.value })}
+          >
+            {Array.from(new Set([element.fontFamily, "Inter", "Arial", "serif", "sans-serif", "monospace"])).map(
+              (font) => (
+                <option key={font}>{font}</option>
+              )
+            )}
+          </select>
+        </PropRow>
+        <Numeric
+          label={t("size")}
+          value={element.fontSize}
+          min={8}
+          max={200}
+          soft
+          unit="px"
+          onChange={(fontSize) => update({ fontSize })}
+        />
+        <Numeric
+          label={t("weight")}
+          value={element.fontWeight}
+          min={100}
+          max={900}
+          step={100}
+          onChange={(fontWeight) => update({ fontWeight })}
+        />
+        <PropRow label={t("color")}>
+          <ColorInput label={t("color")} value={element.color} onChange={(color) => update({ color })} />
+        </PropRow>
+        <PropRow label={t("align")}>
+          <SegmentedControl
+            value={element.textAlign}
+            options={["left", "center", "right"].map((value, i) => ({
+              value,
+              label: t(["alignLeft", "alignCenter", "alignRight"][i]),
+            }))}
+            onChange={(textAlign) => update({ textAlign: textAlign as typeof element.textAlign })}
+          />
+        </PropRow>
+        <Numeric
+          label={t("outline")}
+          value={element.strokeWidth ?? 0}
+          unit="px"
+          min={0}
+          max={20}
+          step={0.5}
+          soft
+          onChange={(strokeWidth) =>
+            update({ strokeWidth, ...(strokeWidth && !element.strokeColor ? { strokeColor: "#000000" } : {}) })
+          }
+        />
+        {!!element.strokeWidth && (
+          <PropRow label={t("outlineColor")}>
+            <ColorInput
+              label={t("outlineColor")}
+              value={element.strokeColor ?? "#000000"}
+              onChange={(strokeColor) => update({ strokeColor })}
             />
           </PropRow>
-          <PropRow label={t("timeline.childCount")}>
-            <span className="text-sm text-muted-foreground">{group.childIds.length}</span>
-          </PropRow>
-          <PropRow label={t("timeline.start")}>
-            <NumberInput
-              value={group.from}
-              onChange={(v) => update({ from: v })}
-              min={0}
+        )}
+        {element.role === "subtitle" && (
+          <PropRow label={t("subtitleBackground")}>
+            <ColorInput
+              allowClear
+              label={t("subtitleBackground")}
+              value={element.backgroundColor ?? "transparent"}
+              onChange={(backgroundColor) => update({ backgroundColor })}
             />
           </PropRow>
-          <PropRow label={t("timeline.duration")}>
-            <NumberInput
-              value={group.duration}
-              onChange={(v) => update({ duration: v })}
-              min={1}
-            />
-          </PropRow>
-          <div className="px-3 pt-3">
+        )}
+      </Section>
+      <SubtitleStyleControls element={element} />
+      <NarrationControls line={element} />
+    </>
+  );
+}
+
+function AudioProperties({ track }: { track: AudioTrack }) {
+  const {
+    state: { config },
+    dispatch,
+  } = useEditorState();
+  const { fps } = config;
+  const t = useVideoEditorI18n();
+  const upload = useContext(BackgroundUploadContext);
+  const update = (patch: Partial<AudioTrack>) => dispatch({ type: "UPDATE_AUDIO_TRACK", trackId: track.id, patch });
+  const setGain = (v: number) => update({ volume: v === -60 ? 0 : decibelsToGain(v) });
+  return (
+    <>
+      <SpeechCutControls clip={track} />
+      <Section title={t("sound")}>
+        <div className="tve-buttons">
+          {["originalGain", "voiceGain", "musicGain"].map((id, i) => (
+            <button key={id} type="button" onClick={() => setGain([0, -3, -18][i])}>
+              {t(id)}
+            </button>
+          ))}
+        </div>
+        <Numeric
+          label={t("volume")}
+          min={-60}
+          max={12}
+          step={1}
+          silence
+          unit="dB"
+          decimals={1}
+          value={track.volume === 0 ? -60 : Math.max(-59, +gainToDecibels(track.volume).toFixed(1))}
+          onChange={setGain}
+        />
+        {track.volume > 1 && (
+          <p className="text-xs text-amber-300" role="status">
+            {t("audioOverload")}
+          </p>
+        )}
+        {(["fadeIn", "fadeOut"] as const).map((id) => (
+          <Numeric
+            key={id}
+            label={t(id + "Label")}
+            min={0}
+            max={track.duration}
+            value={track[id]}
+            fps={fps}
+            onChange={(v) => update({ [id]: v })}
+          />
+        ))}
+        <Rate clip={track} update={update} />
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={track.preservePitch ?? false}
+            onChange={(e) => update({ preservePitch: e.target.checked })}
+          />
+          {t("preservePitch")}
+        </label>
+      </Section>
+      <Timing clip={track} update={update} />
+      <LoudnessControl clip={track} />
+      <AudioTreatmentControls clip={track} />
+      <RecognizedCaptionsControl clip={track} />
+      <Section title={t("audioSource")} collapsed>
+        <AudioSourceField
+          src={track.src}
+          linked={!!track.linkedVideoId}
+          upload={upload}
+          onChange={(src) => update({ src })}
+        />
+      </Section>
+    </>
+  );
+}
+
+function Rate({
+  clip,
+  update,
+}: {
+  clip: VideoElement | AudioTrack;
+  update: (p: { playbackRate: number; duration: number }) => void;
+}) {
+  const t = useVideoEditorI18n();
+  // Keep the original source span throughout a drag. Rounding each intermediate duration would accumulate drift.
+  const span = useRef(clip.duration * clip.playbackRate);
+  const {
+    state: { previewing },
+  } = useEditorState();
+  useEffect(() => {
+    if (!previewing) span.current = clip.duration * clip.playbackRate;
+  }, [previewing, clip.duration, clip.playbackRate]);
+  const set = (v: number) => update({ playbackRate: v, duration: Math.max(1, Math.round(span.current / v)) });
+  return (
+    <Numeric label={t("speed")} min={0.25} max={4} step={0.05} unit="×" value={clip.playbackRate} onChange={set} />
+  );
+}
+
+function MediaProperties({
+  element,
+  onStabilize,
+  update,
+}: {
+  element: Extract<Element, { type: "image" | "video" }>;
+  update: Edit;
+  onStabilize: () => void;
+}) {
+  const t = useVideoEditorI18n();
+  const canvas = useIsCanvasBacked();
+  const { state, dispatch } = useEditorState();
+  return (
+    <>
+      <div className="tve-block">
+        <PropRow label={t("fitMode")}>
+          <SegmentedControl
+            options={["cover", "contain", "fill"].map((value, i) => ({
+              value,
+              label: t(["fitCover", "fitContain", "fitFill"][i]),
+            }))}
+            value={element.objectFit}
+            onChange={(objectFit) => update({ objectFit: objectFit as typeof element.objectFit })}
+          />
+        </PropRow>
+        {!canvas && (
+          <div className="tve-buttons">
             <button
               type="button"
-              onClick={() => dispatch({ type: "UNGROUP", groupId: group.id })}
-              className="w-full h-8 rounded-md bg-muted border border-border text-xs text-muted-foreground hover:text-foreground dark:hover:text-white/80 hover:bg-accent transition-all"
+              disabled={pictureHidden(element, state.config)}
+              onClick={() => dispatch({ type: "SET_CROP_EDITING", elementId: element.id })}
             >
-              {t("timeline.ungroup")}
+              <Crop />
+              {t("cropLabel")}
             </button>
+            {element.type === "video" && (
+              <button type="button" onClick={onStabilize}>
+                <Scan />
+                {t("stabilizeLabel")}
+              </button>
+            )}
           </div>
-        </>
-      )}
-      {activeTab === "animation" && <AnimationProperties target={group} onChange={update} />}
+        )}
+      </div>
+      <Timing clip={element} update={update} />
     </>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Audio track properties
-// ---------------------------------------------------------------------------
-
-function AudioTrackProperties() {
-  const { state, dispatch } = useEditorState();
-  const upload=useContext(BackgroundUploadContext);
+function VideoSound({ element, update }: { element: VideoElement; update: Edit }) {
   const t = useScopedI18n("editor");
-  const track = (state.config.audioTracks ?? []).find(
-    (at) => at.id === state.selectedAudioTrackId,
-  );
-
-  if (!track) return <GlobalProperties />;
-
-  const update = (patch: Partial<typeof track>) => {
-    dispatch({
-      type: "UPDATE_AUDIO_TRACK",
-      trackId: track.id,
-      patch,
-    });
-  };
-
+  const { state, dispatch } = useEditorState();
+  const canvas = useIsCanvasBacked();
+  const clip = state.config.audioTracks?.find((a) => a.id === element.linkedAudioId) ?? element;
   return (
     <>
-      <SectionTitle>{t("timeline.audioTrack")}</SectionTitle>
-      <LoudnessControl key={track.id} clip={track} />
-      <AudioTreatmentControls clip={track}/>
-      <RecognizedCaptionsControl clip={track} />
-      <SpeechCutControls clip={track} />
-      {!track.linkedVideoId && <ReplaceClipMedia key={track.id + track.src} accept="audio/*" replace={src => update({ src })} />}
-      <PropRow label={t("timeline.name")}>
-        <input
-          type="text"
-          value={track.name}
-          onChange={(e) => update({ name: e.target.value })}
-          className="h-7 w-full px-2 rounded-md bg-muted border border-border text-sm text-foreground focus-visible:border-ring transition-all duration-150"
-        />
-      </PropRow>
-      <PropRow label={t("timeline.url")}>
-        <AudioSourceField key={track.id} src={track.src} linked={!!track.linkedVideoId} upload={upload} onChange={src=>update({src})}/>
-      </PropRow>
-      <PropRow label={t("timeline.volume")}>
-        <div>
-          <input type="range" min={-60} max={12} step={1}
-            aria-label={t("timeline.volume")}
-            value={track.volume === 0 ? -60 : Math.max(-59, gainToDecibels(track.volume))}
-            onChange={(e) => update({ volume: Number(e.target.value) === -60 ? 0 : decibelsToGain(Number(e.target.value)) })}
-            className="w-full h-1 accent-primary" />
-          <span className="text-xs text-muted-foreground">{track.volume === 0 ? "−∞" : gainToDecibels(track.volume).toFixed(1)} dB</span>
-          {track.volume > 1 && <p className="text-xs text-amber-600" role="status">{t("timeline.audioOverload")}</p>}
-        </div>
-      </PropRow>
-      <PropRow label={t("timeline.fadeIn")}>
-        <NumberInput
-          value={track.fadeIn}
-          onChange={(v) => update({ fadeIn: v })}
+      {!canvas && <SpeechCutControls clip={element.audioLinked === false ? element : clip} />}
+      <Section title={t("timeline.sound")}>
+        <Numeric
+          label={t("timeline.volume")}
           min={0}
+          max={100}
+          value={+(element.volume * 100).toFixed(1)}
+          unit="%"
+          disabled={!!element.linkedAudioId}
+          onChange={(v) => update({ volume: v / 100 })}
         />
-      </PropRow>
-      <PropRow label={t("timeline.fadeOut")}>
-        <NumberInput
-          value={track.fadeOut}
-          onChange={(v) => update({ fadeOut: v })}
-          min={0}
-        />
-      </PropRow>
-      <PropRow label={t("timeline.speed")}>
-        <NumberInput
-          value={track.playbackRate}
-          onChange={(v) => update({ playbackRate: v, duration: Math.max(1, Math.round(track.duration * track.playbackRate / v)) })}
-          min={0.25}
-          max={4}
-          step={0.25}
-        />
-      </PropRow>
-      <label className="flex items-center gap-2 px-3 py-1 text-xs"><input type="checkbox" checked={track.preservePitch ?? false} onChange={(event) => update({ preservePitch: event.target.checked })} />{t("timeline.preservePitch")}</label>
-      <PropRow label={t("timeline.start")}>
-        <NumberInput
-          value={track.from}
-          onChange={(v) => update({ from: v })}
-          min={0}
-        />
-      </PropRow>
-      <PropRow label={t("timeline.duration")}>
-        <NumberInput
-          value={track.duration}
-          onChange={(v) => update({ duration: v })}
-          min={1}
-        />
-      </PropRow>
+        <VideoAudioControls element={element} dispatch={dispatch} t={t} />
+        {element.linkedAudioId && (
+          <button
+            className="tve-link"
+            type="button"
+            onClick={() => dispatch({ type: "SELECT_AUDIO_TRACK", trackId: element.linkedAudioId! })}
+          >
+            {t("timeline.openAudio")}
+          </button>
+        )}
+      </Section>
+      <LoudnessControl clip={clip} />
+      {!canvas && <AudioTreatmentControls clip={clip} />}
+      <RecognizedCaptionsControl clip={clip} />
     </>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Main PropertiesPanel
-// ---------------------------------------------------------------------------
-
-/** Top-level tabs: Global settings vs the selected object's properties. */
-function MainTabBar({
-  active, setActive, elementEnabled,
-}: {
-  active: "global" | "element";
-  setActive: (t: "global" | "element") => void;
-  elementEnabled: boolean;
-}) {
-  const t = useScopedI18n("editor");
-  const tabs: { key: "global" | "element"; label: string; enabled: boolean }[] = [
-    { key: "global", label: t("timeline.global"), enabled: true },
-    { key: "element", label: t("timeline.properties"), enabled: elementEnabled },
-  ];
+function Inspector({ collapseButton, showLibrary }: { collapseButton?: React.ReactNode; showLibrary: boolean }) {
+  const { state, dispatch } = useEditorState();
+  const { config } = state;
+  const t = useVideoEditorI18n();
+  const canvas = useIsCanvasBacked();
+  const group = useSelectedGroup();
+  const audio = config.audioTracks?.find((a) => a.id === state.selectedAudioTrackId);
+  const raw = useSelectedElement();
+  const el = raw ? resolveSubtitleElement(raw, config.subtitleStyle) : null;
+  const many =
+    state.selectedElementIds?.length && state.selectedElementIds.length > 1
+      ? config.elements
+          .filter((e) => state.selectedElementIds!.includes(e.id))
+          .map((e) => resolveSubtitleElement(e, config.subtitleStyle))
+      : [];
+  const multi = many.length > 1;
+  const target = group ?? audio ?? el;
+  const video = el?.type === "video";
+  const media = video || el?.type === "image";
+  const text = el?.type === "text" && !canvas;
+  const tabs =
+    multi || !target || audio
+      ? []
+      : group
+        ? ["basic", "animation"]
+        : [
+            ...(text ? ["textStyle"] : []),
+            "picture",
+            ...(media && !canvas ? ["gradeTab"] : []),
+            ...(video ? ["sound", "retime"] : []),
+            "animation",
+            ...(media && !canvas ? ["fx"] : []),
+          ];
+  const [selected, setTab] = useState(tabs[0]);
+  const [stabilizing, setStabilizing] = useState(false);
+  const cropping = media && state.cropEditingId === el.id;
+  const tab = tabs.includes(selected) ? selected : tabs[0];
+  const locked = config.tracks?.some(
+    (lane) => lane.locked && (multi ? many.some((e) => e.trackId === lane.id) : target?.trackId === lane.id)
+  );
+  const Icon =
+    multi || group
+      ? Layers
+      : audio
+        ? Music2
+        : video
+          ? Film
+          : text
+            ? Type
+            : el?.type === "image"
+              ? Image
+              : el
+                ? Shapes
+                : Settings2;
+  const update: Edit = (patch) => {
+    if (!el) return;
+    dispatch({
+      type: "UPDATE_ELEMENT",
+      elementId: el.id,
+      patch,
+      ...(el.keyframes && state.currentFrame >= el.from && state.currentFrame < el.from + el.duration
+        ? { atFrame: state.currentFrame }
+        : {}),
+    });
+  };
+  const editGroup = (patch: Partial<GroupInfo>) =>
+    group && dispatch({ type: "UPDATE_GROUP", groupId: group.id, patch });
+  const rename = (name: string) => {
+    if (group) {
+      const member = config.elements.find((e) => group.childIds.includes(e.id));
+      const suggested = member ? member.name + " · " + t("group") : t("group");
+      editGroup({
+        name:
+          name ||
+          uniqueName(
+            suggested,
+            (config.groups ?? []).filter((g) => g.id !== group.id).map((g) => g.name)
+          ),
+      });
+    } else if (audio)
+      dispatch({
+        type: "UPDATE_AUDIO_TRACK",
+        trackId: audio.id,
+        patch: { name: name || sourceName(audio.src) || t("audioTrack") },
+      });
+    else if (el)
+      update({
+        name:
+          name ||
+          uniqueName(
+            layerName(el, el.type === "shape" ? t(el.shape) : t("element")),
+            config.elements.filter((e) => e.id !== el.id).map((e) => e.name)
+          ),
+        autoName: !name,
+      });
+  };
   return (
-    <div className="flex flex-1 h-full">
-      {tabs.map((tab) => (
-        <button
-          key={tab.key}
-          type="button"
-          disabled={!tab.enabled}
-          onClick={() => setActive(tab.key)}
-          className={`flex-1 h-full text-[13px] font-medium transition-colors ${
-            !tab.enabled
-              ? "text-muted-foreground/40 cursor-not-allowed"
-              : active === tab.key
-                ? "text-foreground border-b-2 border-primary"
-                : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          {tab.label}
-        </button>
-      ))}
-    </div>
+    <aside className="tve-inspector" aria-label={t("inspector")}>
+      <div className="tve-inspector-head">
+        <Icon size={17} />
+        {multi ? (
+          <strong>{t("multiSelection", { count: many.length })}</strong>
+        ) : target && !locked ? (
+          <InlineName value={target.name} onChange={rename} />
+        ) : (
+          <strong className="tve-truncate">{target?.name || t("projectSettings")}</strong>
+        )}
+        <div className="ml-auto flex">
+          {!locked && !multi && !group && !canvas && media && (
+            <ReplaceClipMedia
+              key={el.src}
+              accept={el.type + "/*"}
+              replace={(src, name) =>
+                update({
+                  src,
+                  coverSrc: undefined,
+                  ...(el.autoName
+                    ? {
+                        name: uniqueName(
+                          name,
+                          config.elements.filter((e) => e.id !== el.id).map((e) => e.name)
+                        ),
+                      }
+                    : {}),
+                })
+              }
+            />
+          )}
+          {audio && !locked && !audio.linkedVideoId && (
+            <ReplaceClipMedia
+              key={audio.src}
+              accept="audio/*"
+              replace={(src) => dispatch({ type: "UPDATE_AUDIO_TRACK", trackId: audio.id, patch: { src } })}
+            />
+          )}
+          {target && (
+            <button
+              className="tve-icon"
+              type="button"
+              title={t("projectSettings")}
+              onClick={() => dispatch({ type: "SELECT_ELEMENT", elementId: null })}
+            >
+              <Settings2 />
+            </button>
+          )}
+          {collapseButton}
+        </div>
+      </div>
+      {!!tabs.length && (
+        <div className="tve-tabbar">
+          {tabs.map((id) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={tab === id}
+              onClick={() => {
+                if (state.cropEditingId) dispatch({ type: "SET_CROP_EDITING", elementId: null });
+                setStabilizing(false);
+                setTab(id);
+              }}
+            >
+              {t(id)}
+            </button>
+          ))}
+        </div>
+      )}
+      <div key={cropping ? "crop" : stabilizing ? "stabilize" : tab} className="tve-inspector-body">
+        {locked && (
+          <p className="tve-note">
+            <Lock size={14} />
+            {t("lockedEdit")}
+          </p>
+        )}
+        <fieldset disabled={!!locked}>
+          {multi ? (
+            <>
+              <p className="tve-note">{t("batchInfo")}</p>
+              <Transform items={many} update={update} />
+            </>
+          ) : group ? (
+            tab === "animation" ? (
+              <AnimationProperties target={group} onChange={editGroup} />
+            ) : (
+              <>
+                <PropRow label={t("childCount")}>{group.childIds.length}</PropRow>
+                <Timing clip={group} update={editGroup} />
+                <div className="tve-block tve-buttons">
+                  <button type="button" onClick={() => dispatch({ type: "UNGROUP", groupId: group.id })}>
+                    {t("ungroup")}
+                  </button>
+                </div>
+              </>
+            )
+          ) : audio ? (
+            <AudioProperties track={audio} />
+          ) : !el ? (
+            <GlobalProperties showLibrary={showLibrary} />
+          ) : (
+            <>
+              {tab === "textStyle" && <Appearance element={el} update={update} />}
+              {tab === "picture" &&
+                (cropping ? (
+                  <SourceCropControls element={el} />
+                ) : stabilizing && video ? (
+                  <div className="tve-block">
+                    <div className="tve-detail-head">
+                      <button
+                        type="button"
+                        className="tve-icon"
+                        title={t("returnPicture")}
+                        onClick={() => setStabilizing(false)}
+                      >
+                        <ArrowLeft />
+                      </button>
+                      {t("stabilizeLabel")}
+                    </div>
+                    <StabilizationControls element={el} />
+                  </div>
+                ) : (
+                  <>
+                    {(!canvas || el.type === "component") && !text && <Appearance element={el} update={update} />}
+                    <Transform items={[el]} update={update} />
+                    {media && (
+                      <MediaProperties element={el} update={update} onStabilize={() => setStabilizing(true)} />
+                    )}
+                  </>
+                ))}
+              {!media && (tab === "textStyle" || tab === "picture") && <Timing clip={el} update={update} />}
+              {media && tab === "gradeTab" && (
+                <ColorGradeControls key={el.id} clip={el} onChange={(colorGrade) => update({ colorGrade })} />
+              )}
+              {video && tab === "sound" && <VideoSound element={el} update={update} />}
+              {video && tab === "retime" && (
+                <>
+                  <Section title={t("constantSpeed")}>
+                    <Rate clip={el} update={update} />
+                    <div className="tve-buttons">
+                      {[0.5, 1, 1.5, 2, 4].map((v) => (
+                        <button
+                          type="button"
+                          key={v}
+                          aria-pressed={el.playbackRate === v}
+                          onClick={() =>
+                            update({
+                              playbackRate: v,
+                              duration: Math.max(1, Math.round((el.duration * el.playbackRate) / v)),
+                            })
+                          }
+                        >
+                          {v}×
+                        </button>
+                      ))}
+                    </div>
+                  </Section>
+                  {!canvas && (
+                    <>
+                      <ClipTimeControls element={el} />
+                      <SpeedCurveControls element={el} />
+                    </>
+                  )}
+                </>
+              )}
+              {media && tab === "fx" && <ClipEffectControls clip={el} />}
+              {tab === "animation" && <ElementAnimation element={el} update={update} />}
+            </>
+          )}
+        </fieldset>
+      </div>
+    </aside>
   );
 }
 
 export function PropertiesPanel({
   collapseButton,
   onUploadBackground,
+  showLibrary = true,
 }: {
   collapseButton?: React.ReactNode;
   onUploadBackground?: (file: File) => Promise<string | null>;
+  showLibrary?: boolean;
 }) {
   const { state } = useEditorState();
-  const hasGroup = !!state.selectedGroupId;
-  const hasAudio = !!state.selectedAudioTrackId;
-  const hasElement = !hasAudio && !hasGroup && !!state.selectedElementId;
-  const hasSelection = hasGroup || hasElement || hasAudio;
-  const showSubTabs = hasGroup || hasElement; // basic/animation apply to element & group only
-
-  const [mainTab, setMainTab] = useState<"global" | "element">("global");
-  const [activeTab, setActiveTab] = useState<ElementTab>("basic");
-  const selection = useSelectedElement();
-  const canvasBacked = useIsCanvasBacked();
-  const media = hasElement && !canvasBacked && (selection?.type === "image" || selection?.type === "video");
-
-  // Selecting an object jumps to its properties; clearing selection returns to global.
-  useEffect(() => {
-    setMainTab(hasSelection ? "element" : "global");
-  }, [state.selectedElementId, state.selectedGroupId, state.selectedAudioTrackId, hasSelection]);
-
+  const key = JSON.stringify([
+    state.selectedGroupId,
+    state.selectedAudioTrackId,
+    state.selectedElementId,
+    state.selectedElementIds,
+  ]);
   return (
     <BackgroundUploadContext.Provider value={onUploadBackground}>
-    <ElementTabContext.Provider value={{ active: activeTab === "effects" && !media ? "basic" : activeTab, setActive: setActiveTab }}>
-      <div className="h-full flex flex-col bg-card/80 backdrop-blur-xl">
-        {/* Header: main tabs (Global / Properties), with Basic/Animation sub-tabs under Properties */}
-        <div className="shrink-0 border-b border-border">
-          <div className="flex items-center h-9">
-            {collapseButton && <div className="shrink-0 px-1">{collapseButton}</div>}
-            <MainTabBar active={mainTab} setActive={setMainTab} elementEnabled={hasSelection} />
-          </div>
-          {mainTab === "element" && showSubTabs && (
-            <div className="flex items-center h-8 border-t border-border/60">
-              <ElementTabBarSlot media={media} />
-            </div>
-          )}
-        </div>
-        {/* Scrollable content */}
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          {mainTab === "global" ? (
-            <GlobalProperties />
-          ) : hasGroup ? (
-            <GroupProperties />
-          ) : hasAudio ? (
-            <AudioTrackProperties />
-          ) : hasElement ? (
-            <ElementProperties />
-          ) : (
-            <GlobalProperties />
-          )}
-        </div>
-      </div>
-    </ElementTabContext.Provider>
+      <Inspector key={key} collapseButton={collapseButton} showLibrary={showLibrary} />
     </BackgroundUploadContext.Provider>
   );
 }

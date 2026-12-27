@@ -1,6 +1,6 @@
 "use client";
 
-import { Import, Loader2, X } from "lucide-react";
+import { CircleAlert, Plus, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useEditorState } from "./hooks/useEditorState";
 import { getPlaybackClockFrame } from "./hooks/usePlaybackClock";
@@ -10,21 +10,21 @@ import {
 } from "./lib/import-timeline-media";
 import { useVideoEditorI18n } from "./useVideoEditorI18n";
 
-export function ImportMediaButton({
-  upload,
-}: {
-  upload: (file: File, signal?: AbortSignal) => Promise<string | null>;
-}) {
+export type MediaUpload = (file: File, signal?: AbortSignal) => Promise<string | null>;
+type ImportFailure = { file: File; reason: "importEmptyFile" | "importUnreadable" | "importStorageFailed" };
+
+export function useMediaImport(upload?: MediaUpload) {
   const t = useVideoEditorI18n();
   const { state, dispatch } = useEditorState();
   const picker = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
   const [active, setActive] = useState(false);
-  const [failed, setFailed] = useState<File[]>([]);
+  const [failed, setFailed] = useState<ImportFailure[]>([]);
+  const choose = () => picker.current?.click();
   useEffect(() => () => controller.current?.abort(), []);
 
   const append = async (files: File[]) => {
-    if (!files.length || controller.current) return;
+    if (!upload || !files.length || controller.current) return;
     const request = new AbortController();
     controller.current = request;
     setActive(true);
@@ -33,11 +33,13 @@ export function ImportMediaButton({
       ? getPlaybackClockFrame()
       : state.currentFrame;
     const ready: TimelineImport[] = [];
-    const errors: File[] = [];
+    const errors: ImportFailure[] = [];
     try {
       for (const file of files) {
+        let reason: ImportFailure["reason"] = "importUnreadable";
         try {
           const media = await readTimelineMedia(file, request.signal);
+          reason = "importStorageFailed";
           const src = await upload(file, request.signal);
           if (!src) throw new Error("VIDEO_IMPORT_UPLOAD_FAILED");
           ready.push({
@@ -48,7 +50,7 @@ export function ImportMediaButton({
           });
         } catch {
           if (request.signal.aborted) return;
-          errors.push(file);
+          errors.push({ file, reason: file.size ? reason : "importEmptyFile" });
         }
         if (request.signal.aborted) return;
       }
@@ -67,8 +69,8 @@ export function ImportMediaButton({
       }
     }
   };
-  return (
-    <div className="flex items-center gap-1">
+  const trigger = (
+    <div className="tve-import flex items-center gap-1">
       <input
         ref={picker}
         type="file"
@@ -85,7 +87,9 @@ export function ImportMediaButton({
       <button
         type="button"
         disabled={active}
-        onClick={() => picker.current?.click()}
+        aria-label={t("importMedia")}
+        title={t("importMedia")}
+        onClick={choose}
         className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-medium hover:bg-accent focus-visible:bg-accent disabled:opacity-60"
       >
         {active ? (
@@ -94,9 +98,9 @@ export function ImportMediaButton({
             className="animate-spin motion-reduce:animate-none"
           />
         ) : (
-          <Import size={14} />
+          <Plus size={14} />
         )}
-        {t("importMedia")}
+        <span>{t("importShort")}</span>
       </button>
       {active && (
         <button
@@ -113,16 +117,40 @@ export function ImportMediaButton({
           <X size={14} />
         </button>
       )}
-      {failed.length > 0 && (
+    </div>
+  );
+  const feedback = failed.length > 0 ? (
+    <div className="tve-import tve-import-feedback">
+      <div className="tve-import-title">
+        <CircleAlert size={14} />
+        <strong>{t("importFailed")}</strong>
+        <button type="button" className="tve-icon" aria-label={t("dismissImportError")} onClick={() => setFailed([])}>
+          <X size={14} />
+        </button>
+      </div>
+      <ul role="alert">
+        {failed.map(({ file, reason }, i) => (
+          <li key={i}>
+            <bdi title={file.name}>{file.name}</bdi>
+            <span>{t(reason)}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="tve-import-recovery">
+        <button type="button" onClick={choose}>{t("chooseMediaAgain")}</button>
         <button
           type="button"
-          onClick={() => void append(failed)}
-          title={failed.map((file) => file.name).join("\n")}
-          className="rounded px-2 py-1 text-xs text-destructive hover:bg-accent focus-visible:bg-accent"
+          onClick={() => void append(failed.map(({ file }) => file))}
+          title={failed.map(({ file }) => file.name).join("\n")}
         >
           {t("retryMediaImport", { count: failed.length })}
         </button>
-      )}
+      </div>
     </div>
-  );
+  ) : null;
+  return { append, active, trigger, feedback, choose, button: <>{trigger}{feedback}</> };
+}
+
+export function ImportMediaButton({ upload }: { upload: MediaUpload }) {
+  return useMediaImport(upload).button;
 }

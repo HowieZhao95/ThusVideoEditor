@@ -1,6 +1,7 @@
 /* biome-ignore-all lint/style/useFilenamingConvention: Existing public component path is retained. */
 "use client";
 
+import { Ban, Blend, MoveRight, Expand, Shrink } from "lucide-react";
 import type { Animation } from "./types";
 import { useVideoEditorI18n } from "./useVideoEditorI18n";
 
@@ -13,49 +14,37 @@ type AnimationPresetsProps = {
 };
 
 /** The same presets are evaluated by the preview and export presentation kernel. */
-export function AnimationPresets({
-  mode,
-  selected,
-  onSelect,
-}: AnimationPresetsProps) {
+export function AnimationPresets({ mode, selected, onSelect }: AnimationPresetsProps) {
   const t = useVideoEditorI18n();
-  const presets: Array<{ key: string; type: Animation["type"]; icon: string }> =
-    mode === "enter"
-      ? [
-          { key: "fadeIn", type: "fadeIn", icon: "◌ → ●" },
-          { key: "slideIn", type: "slideIn", icon: "→" },
-          { key: "scaleIn", type: "scale", icon: "↗" },
-          { key: "animationNone", type: "none", icon: "—" },
-        ]
-      : [
-          { key: "fadeOut", type: "fadeOut", icon: "● → ◌" },
-          { key: "slideOut", type: "slideOut", icon: "→" },
-          { key: "scaleOut", type: "scale", icon: "↘" },
-          { key: "animationNone", type: "none", icon: "—" },
-        ];
+  const enter = mode === "enter";
+  const presets = [
+    { key: "animationNone", type: "none", icon: Ban },
+    { key: enter ? "fadeIn" : "fadeOut", type: enter ? "fadeIn" : "fadeOut", icon: Blend },
+    { key: enter ? "slideIn" : "slideOut", type: enter ? "slideIn" : "slideOut", icon: MoveRight },
+    { key: enter ? "scaleIn" : "scaleOut", type: "scale", icon: enter ? Expand : Shrink },
+  ] as const;
   return (
-    <div className="grid grid-cols-2 gap-1.5 px-3">
+    <div className="tve-anim-grid">
       {presets.map((preset) => {
         const active = (selected?.type ?? "none") === preset.type;
         return (
           <button
-            aria-label={t(preset.key)}
             aria-pressed={active}
-            className="flex flex-col items-center gap-1 rounded-md border border-border p-2 text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:text-primary"
             key={preset.key}
-            onClick={() =>
+            onClick={() => {
+              if (active) return;
               onSelect({
                 type: preset.type,
-                duration: preset.type === "none" ? 0 : DEFAULT_ANIMATION_FRAMES,
-                delay: 0,
-                easing: "easeOut",
-                direction: "left",
-              })
-            }
+                duration: preset.type === "none" ? 0 : selected?.duration || DEFAULT_ANIMATION_FRAMES,
+                delay: selected?.delay ?? 0,
+                easing: selected?.easing ?? "easeOut",
+                direction: selected?.direction ?? "left",
+              });
+            }}
             type="button"
           >
-            <span aria-hidden>{preset.icon}</span>
-            <span className="text-xs">{t(preset.key)}</span>
+            <preset.icon size={19} />
+            {t(preset.key)}
           </button>
         );
       })}

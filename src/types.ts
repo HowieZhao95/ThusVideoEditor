@@ -113,7 +113,12 @@ export const TransformKeyframesSchema = z.object({
 export type TransformKeyframes = z.infer<typeof TransformKeyframesSchema>;
 export type KeyframeChannel = keyof TransformKeyframes;
 
+// Present only on split copies. A user-authored trailing number is part of the name.
+const SplitLabelSchema = z.object({ base: z.string(), index: z.number().int().min(2) });
+
 export const BaseElementSchema = z.object({
+  autoName: z.boolean().optional(),
+  splitLabel: SplitLabelSchema.optional(),
   id: z.string(),
   name: z.string(),
   from: z.number().min(0),
@@ -175,6 +180,19 @@ export const ClipEffectSchema = z.object({
 export type ClipEffect = z.infer<typeof ClipEffectSchema>;
 export const DEFAULT_EFFECT_REGION: SourceCrop = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
 
+const gradeAdjustment = z.number().min(-100).max(100).default(0);
+export const ColorGradeSchema = z.object({
+  exposure: z.number().min(-3).max(3).default(0),
+  contrast: gradeAdjustment,
+  saturation: gradeAdjustment,
+  temperature: gradeAdjustment,
+  tint: gradeAdjustment,
+  highlights: gradeAdjustment,
+  shadows: gradeAdjustment,
+});
+export type ColorGrade = z.infer<typeof ColorGradeSchema>;
+export const DEFAULT_COLOR_GRADE: ColorGrade = Object.freeze(ColorGradeSchema.parse({}));
+
 export const SpeedCurveSchema = z.array(z.object({position:z.number().min(0).max(1),rate:z.number().min(0.25).max(4)})).min(2).max(32)
   .refine(points=>points[0]?.position===0 && points.at(-1)?.position===1 && strictlyIncreasing(points, (point) => point.position));
 export const RetimeSourceSchema = z.object({
@@ -197,6 +215,7 @@ export const ImageElementSchema = BaseElementSchema.extend({
   coverSrc: z.string().optional(),
   sourceCrop: SourceCropSchema.optional(),
   effects: z.array(ClipEffectSchema).optional(),
+  colorGrade: ColorGradeSchema.optional(),
   objectFit: z.enum(["cover", "contain", "fill"]).default("cover"),
 });
 
@@ -206,6 +225,7 @@ export const VideoElementSchema = BaseElementSchema.extend({
   coverSrc: z.string().optional(),
   sourceCrop: SourceCropSchema.optional(),
   effects: z.array(ClipEffectSchema).optional(),
+  colorGrade: ColorGradeSchema.optional(),
   retimeSource: RetimeSourceSchema.optional(),
   stabilization: StabilizationSchema.optional(),
   camera:z.object({groupId:z.string(),angleId:z.string()}).optional(),
@@ -278,6 +298,7 @@ export const AudioTrackSchema = z.object({
   audioTreatment:AudioTreatmentSchema.optional(),
   linkedVideoId: z.string().optional(),
   name: z.string().default("Audio"),
+  splitLabel: SplitLabelSchema.optional(),
   src: z.string(),
   from: z.number().min(0).default(0),
   duration: z.number().min(1),
@@ -306,6 +327,8 @@ export const TrackSchema = z.object({
   type: z.enum(["video", "audio"]),
   locked: z.boolean().default(false),
   muted: z.boolean().default(false),
+  /** Visibility affects the picture only. Sound is controlled independently. */
+  hidden: z.boolean().optional(),
 });
 
 export type Track = z.infer<typeof TrackSchema>;
@@ -371,6 +394,7 @@ export const DEFAULT_TRACKS: Track[] = [
 export const GroupInfoSchema = z.object({
   id: z.string(),
   name: z.string(),
+  splitLabel: SplitLabelSchema.optional(),
   childIds: z.array(z.string()),
   from: z.number().min(0),
   duration: z.number().min(1),
@@ -410,6 +434,8 @@ export const MultiCameraGroupSchema=z.object({id:z.string(),name:z.string(),fps:
   angles:z.array(z.object({clip:VideoElementSchema,offsetSeconds:z.number().finite()})).min(2)});
 export type MultiCameraGroup=z.infer<typeof MultiCameraGroupSchema>;
 export const VideoStudioConfigSchema = z.object({
+  /** Explicit project name. Absence keeps the name derived from the composition. */
+  name: z.string().optional(),
   width: z.number().default(1280),
   height: z.number().default(720),
   /** Resolution tier ("1K"|"2K"|"4K") — short-edge preset; drives width/height with aspectRatio. */
@@ -436,6 +462,12 @@ export type VideoStudioConfig = z.infer<typeof VideoStudioConfigSchema>;
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** A blank workspace has no playable duration. The encoder has a separate minimum. */
+export function isEmptyComposition(config: VideoStudioConfig): boolean {
+  return !config.elements.length && !config.audioTracks?.length && !config.duration &&
+    !config.backgroundImage && config.background === "#0a0a0a";
+}
 
 export function calculateTotalFrames(
   config: VideoStudioConfig,
@@ -526,7 +558,7 @@ export const ELEMENT_TYPE_COLORS: Record<Element["type"], string> = {
   component: "#06b6d4", // cyan — distinct from other types
 };
 
-export const AUDIO_TRACK_COLOR = "#a78bfa";
+export const AUDIO_TRACK_COLOR = "#79d2bb";
 
 export const TRACK_HEIGHT = 64;
-export const RULER_HEIGHT = 20;
+export const RULER_HEIGHT = 32;

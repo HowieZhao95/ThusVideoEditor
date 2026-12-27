@@ -1,33 +1,39 @@
 @import "tailwindcss";
+@import "./studio.css";
+@import "./timeline-studio.css";
+@import "./export-dialog.css";
+@import "./clip-effect-panel.css";
+@import "./parameter-sizing.css";
+@import "./color-grade.css";
 @source "./";
 @source "../app";
 
 @theme {
-  --color-background: #17191c;
+  --color-background: #101113;
   --color-foreground: #f1f1f2;
-  --color-card: #202328;
+  --color-card: #1b1c20;
   --color-card-foreground: #f1f1f2;
-  --color-popover: #24272d;
+  --color-popover: #232429;
   --color-popover-foreground: #f1f1f2;
-  --color-primary: #afa8ff;
+  --color-primary: #b5a4ff;
   --color-primary-foreground: #201b3f;
-  --color-ring: #afa8ff;
-  --color-canvas-accent: #afa8ff;
+  --color-ring: #b5a4ff;
+  --color-canvas-accent: #b5a4ff;
   --color-accent: #32333e;
   --color-accent-foreground: #f1f1f2;
-  --color-muted: #2b2e34;
-  --color-muted-foreground: #b5b7be;
+  --color-muted: #2b2c32;
+  --color-muted-foreground: #aaacb8;
   --color-secondary: #33363e;
   --color-secondary-foreground: #f1f1f2;
   --color-destructive: #ff8588;
-  --color-border: #3b3e47;
+  --color-border: #33343a;
   --color-border-strong: #50535e;
   --color-input: #484b55;
-  --color-surface-panel: #202328;
-  --color-surface-raised: #2b2e34;
+  --color-surface-panel: #1b1c20;
+  --color-surface-raised: #2b2c32;
   --color-surface-muted: #282b31;
-  --color-surface-muted-foreground: #b5b7be;
-  --color-surface-divider: #393c43;
+  --color-surface-muted-foreground: #aaacb8;
+  --color-surface-divider: #33343a;
 }
 :root { color-scheme: dark; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 body { margin: 0; background: var(--color-background); color: var(--color-foreground); }

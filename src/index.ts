@@ -27,6 +27,8 @@ export {
   TextElementSchema,
   ImageElementSchema,
   VideoElementSchema,
+  ColorGradeSchema,
+  DEFAULT_COLOR_GRADE,
   ShapeElementSchema,
   calculateTotalFrames,
   hasOverlap,
@@ -50,6 +52,7 @@ export type {
   TextElement,
   ImageElement,
   VideoElement,
+  ColorGrade,
   ShapeElement,
   ComponentElement,
 } from "./types";
@@ -59,3 +62,5 @@ export { SoundAssetReaderContext, type SoundAssetReader, type SoundItem } from "
 export { EditorTranslationContext, createTranslator } from "./i18n";
 export { configureMediaEnvironment, type MediaEnvironment } from "./media-environment";
 export { createSavedConfigVideoCommands } from "./lib/saved-config-video-commands";
+export { Parameter, type ParameterProps } from "./ui/parameter";
+export type { ProjectFile } from "./MediaBin";

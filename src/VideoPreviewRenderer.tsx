@@ -21,7 +21,7 @@ import type { AudioTrack, Element } from "./types";
 import { isGifSource } from "./lib/timeline-gif";
 import { TimelineGifImage } from "./timeline-gif-image";
 import { MediaEffectCanvas } from "./media-effect-canvas";
-import { withTransitionEffect } from "./lib/clip-effects";
+import { needsEffectCanvas, withTransitionEffect } from "./lib/clip-effects";
 import { paintTransitionArt, type TransitionArt } from "./lib/transition-art";
 import { stabilizedClip } from "./lib/stabilized-crop";
 import { componentRegistry } from "./componentRegistry";
@@ -75,13 +75,13 @@ function VideoElementNode({
   hasAudio?: boolean;
   previewScale: number;
 }) {
-  const filtered = !!el.effects?.length;
+  const filtered = needsEffectCanvas(el);
   const displaySrc = filtered ? corsMediaUrl(proxySrc || el.src) : proxySrc || el.src;
   const usingProxy = Boolean(proxySrc && proxySrc !== el.src);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [sourceSize, setSourceSize] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => setSourceSize(null), [displaySrc]);
-  const isActive = presentation.visible;
+  const isActive = presentation.visible || !!presentation.audioOnly;
   const prevPlayingRef = useRef(isPlaying);
   const tailTokenRef = useRef<object | null>(null);
   useEffect(() => { tailTokenRef.current = null; }, [displaySrc]);
@@ -185,7 +185,7 @@ function VideoElementNode({
   if (!el.src) return null;
 
   const geometry = el.sourceCrop && sourceSize ? sourceCropGeometry(sourceSize, { width: el.width, height: el.height }, el.sourceCrop, el.objectFit ?? "cover") : null;
-  const effectSurface = filtered && isActive && <MediaEffectCanvas source={videoRef} clip={el} scale={previewScale} fps={fps}
+  const effectSurface = filtered && presentation.visible && <MediaEffectCanvas source={videoRef} clip={el} scale={previewScale} fps={fps}
     time={(frame - el.from) / fps} style={{ position: "absolute", left: el.x, top: el.y, width: el.width, height: el.height, ...videoElementPresentationStyle(el, presentation), zIndex, pointerEvents: "none" }} />;
   const video = (
     // biome-ignore lint/a11y/useMediaCaption: preview-only
@@ -224,12 +224,12 @@ function ImageElementNode({ el, presentation, zIndex, timeMs, previewScale }: { 
   const [sourceSize, setSourceSize] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => setSourceSize(null), [el.src]);
   const geometry = el.sourceCrop && sourceSize ? sourceCropGeometry(sourceSize, { width: el.width, height: el.height }, el.sourceCrop, el.objectFit ?? "cover") : null;
-  if (el.effects?.length) {
+  if (needsEffectCanvas(el)) {
     const style: React.CSSProperties = { position: "absolute", left: el.x, top: el.y, width: el.width, height: el.height,
       ...videoElementPresentationStyle(el, presentation), zIndex, pointerEvents: "none" };
     if (isGifSource(el.src)) return <TimelineGifImage src={el.src} name={el.name} timeMs={timeMs} style={style} effectClip={el} previewScale={previewScale} />;
     return <><img ref={imageRef} crossOrigin="anonymous" src={corsMediaUrl(el.src)} alt="" draggable={false} style={{ position: "absolute", visibility: "hidden", width: 1, height: 1 }} />
-      <MediaEffectCanvas source={imageRef} clip={el} scale={previewScale} time={timeMs / 1000} style={style} /></>;
+      <MediaEffectCanvas source={imageRef} clip={el} scale={previewScale} time={el.effects?.length ? timeMs / 1000 : 0} style={style} /></>;
   }
   const style: React.CSSProperties = el.sourceCrop ? { position: "absolute", left: geometry?.media.x ?? 0, top: geometry?.media.y ?? 0, width: geometry?.media.width ?? el.width, height: geometry?.media.height ?? el.height, maxWidth: "none", maxHeight: "none", pointerEvents: "none" } : { position: "absolute", left: el.x, top: el.y, width: el.width, height: el.height, maxWidth: "none", maxHeight: "none", ...videoElementPresentationStyle(el, presentation), objectFit: el.objectFit ?? "cover", zIndex, pointerEvents: "none" };
   const image = isGifSource(el.src)
@@ -364,6 +364,7 @@ function AudioTrackNode({
 
 // ── Main renderer ─────────────────────────────────────────────────────────────
 export function VideoPreviewRenderer({
+  previewMuted,
   config,
   isPlaying,
   currentFrame,
@@ -379,7 +380,10 @@ export function VideoPreviewRenderer({
   // config wrapper every frame; retaining projected arrays preserves the shared
   // transition plan until the document or mute state actually changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const mutedProjection = useMemo(() => withMutedTrackVolumes(config), [config.elements, config.audioTracks, config.tracks]);
+  const mutedProjection = useMemo(() => previewMuted ? {
+    elements: config.elements.map(el => el.type === "video" ? { ...el, volume: 0 } : el),
+    audioTracks: config.audioTracks?.map(a => ({ ...a, volume: 0 })),
+  } : withMutedTrackVolumes(config), [config.elements, config.audioTracks, config.tracks, previewMuted]);
   config = { ...config, elements: mutedProjection.elements, audioTracks: mutedProjection.audioTracks };
   const containerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -484,7 +488,7 @@ export function VideoPreviewRenderer({
   const nextRecentVideos = new Map(recentVideos.current);
   const videoPlan: Array<{ key: string; index: number }> = [];
   const proxyUrl = (src: string) => proxyUrls ? proxyUrls.get(src) : generatedProxyUrls.get(src)?.url;
-  const scheduled = config.elements.flatMap((element, index) => element.type === "video" && (presentations[index].visible || nextVideoIds.has(index)) ? [{ element, index }] : []);
+  const scheduled = config.elements.flatMap((element, index) => element.type === "video" && (presentations[index].visible || presentations[index].audioOnly || nextVideoIds.has(index)) ? [{ element, index }] : []);
   const assigned = new Map<number, string>();
   const plannedKeys = new Set<string>();
   for (const { element, index } of scheduled) {

@@ -144,6 +144,16 @@ export async function sourceFrameSeekTime(
   seconds: number,
   generatedFrames = false
 ): Promise<number> {
+  return (await sourceFrameTarget(video, src, seconds, generatedFrames)).seekTime;
+}
+
+/** The compositor and the playback fallback must select the same source packet. */
+export async function sourceFrameTarget(
+  video: HTMLVideoElement,
+  src: string,
+  seconds: number,
+  generatedFrames = false
+) {
   const entry = bind(video, src);
   const reader = await entry.ready;
   entry.controller.signal.throwIfAborted();
@@ -158,7 +168,11 @@ export async function sourceFrameSeekTime(
     throw new Error("Source has no video frames");
   }
   entry.controller.signal.throwIfAborted();
-  return Math.max(0, packet.timestamp + Math.max(0, packet.duration) / 2);
+  return {
+    track: reader.track,
+    timestamp: packet.timestamp,
+    seekTime: Math.max(0, packet.timestamp + Math.max(0, packet.duration) / 2),
+  };
 }
 
 /** Duration of the real source in seconds; the caller owns and releases the binding. */

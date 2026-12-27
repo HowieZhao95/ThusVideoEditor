@@ -1,6 +1,7 @@
 "use client";
+import { Parameter } from "./ui/parameter";
 import { useContext, useEffect, useRef, useState } from "react";
-import { RotateCcw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw } from "lucide-react";
 import { normalizeMediaReference } from "./media-environment";
 import { useEditorState } from "./hooks/useEditorState";
 import { ClipMediaHostContext } from "./clip-time-controls";
@@ -47,6 +48,74 @@ function resultSpec(
       };
 }
 
+const graph = { left: 39, right: 296, top: 13, bottom: 130, width: 310, height: 146 };
+const graphWidth = graph.right - graph.left;
+const graphHeight = graph.bottom - graph.top;
+const graphX = (position: number) => graph.left + position * graphWidth;
+const graphY = (rate: number) => graph.bottom - (rate - 0.25) / 3.75 * graphHeight;
+
+function CurveChart({ points, active, select, move }: {
+  points: SpeedCurve;
+  active: number;
+  select: (index: number) => void;
+  move: (index: number, position: number, rate: number) => void;
+}) {
+  const t = useVideoEditorI18n();
+  const path = points.map(p => graphX(p.position) + "," + graphY(p.rate)).join(" ");
+  const x = graphX(points[active].position);
+  return (
+    <div className="relative w-full rounded-md bg-background">
+      <svg aria-hidden="true" viewBox="0 0 310 146" className="w-full">
+        {[4, 3, 2, 1, 0.25].map(rate => (
+          <g key={rate} transform={"translate(0," + graphY(rate) + ")"}>
+            <text x="6" y="4" fontSize="10" fill="currentColor" className="text-muted-foreground">
+              {rate}×
+            </text>
+            <line x1={graph.left} x2={graph.right} stroke="#42434d" strokeDasharray="3 3" />
+          </g>
+        ))}
+        <polygon points={graph.left + ",130 " + path + " " + graph.right + ",130"}
+          fill="currentColor" className="text-primary" opacity={0.13} />
+        <polyline points={path} stroke="currentColor" className="text-primary" fill="none" strokeWidth={2} />
+        <line x1={x} x2={x} y1={graph.top} y2={graph.bottom}
+          stroke="currentColor" className="text-primary" strokeDasharray="3 3" />
+      </svg>
+      {points.map((p, i) => (
+        <button
+          key={i}
+          type="button"
+          aria-label={t("curvePoint") + " " + (i + 1)}
+          aria-pressed={i === active}
+          className="absolute grid size-5 -translate-x-1/2 -translate-y-1/2 touch-none place-items-center rounded-full"
+          style={{
+            left: graphX(p.position) / graph.width * 100 + "%",
+            top: graphY(p.rate) / graph.height * 100 + "%",
+          }}
+          onClick={() => select(i)}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            select(i);
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+            const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+            const x = (e.clientX - rect.left) / rect.width * graph.width;
+            const y = (e.clientY - rect.top) / rect.height * graph.height;
+            const position = (x - graph.left) / graphWidth;
+            const rate = 0.25 + (graph.bottom - y) / graphHeight * 3.75;
+            move(i, Math.round(position * 1000) / 1000, Math.round(rate * 20) / 20);
+          }}
+        >
+          <span className={i === active
+            ? "size-2.5 rounded-full border-2 border-primary bg-white ring-4 ring-primary/25"
+            : "size-2 rounded-full bg-primary"} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function SpeedCurveControls({ element }: { element: VideoElement }) {
   const t = useVideoEditorI18n(),
     host = useContext(ClipMediaHostContext);
@@ -55,6 +124,10 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
   const base = sourceForClip(element, fps);
   const [points, setPoints] = useState<SpeedCurve>(base.points),
     [reverse, setReverse] = useState(base.reverse);
+  const [pointIndex, selectPoint] = useState(0);
+  const active = Math.min(pointIndex, points.length - 1);
+  const point = points[active];
+  const fixed = active === 0 || active === points.length - 1;
   const [preset, setPreset] = useState("custom"),
     [progress, setProgress] = useState<number | null>(null),
     [error, setError] = useState("");
@@ -76,6 +149,7 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
   sourceRef.current = base;
   useEffect(() => {
     setPoints(sourceRef.current.points);
+    selectPoint(Math.floor((sourceRef.current.points.length - 1) / 2));
     setReverse(sourceRef.current.reverse);
     setPreset("custom");
     setError("");
@@ -87,21 +161,17 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
   }, [signature]);
   const recipe = setSpeedCurve(base, points, reverse, fps);
   const busy = progress !== null;
-  const editPoint = (
-    index: number,
-    key: "position" | "rate",
-    value: number
-  ) => {
-    if (!Number.isFinite(value)) return;
-    const min =
-      key === "rate" ? 0.25 : (points[index - 1]?.position ?? 0) + 0.005;
-    const max = key === "rate" ? 4 : (points[index + 1]?.position ?? 1) - 0.005;
+  const editPoint = (index: number, position: number, rate: number) => {
+    const lower = (points[index - 1]?.position ?? 0) + 0.005;
+    const upper = (points[index + 1]?.position ?? 1) - 0.005;
+    const next = {
+      position: index === 0 || index === points.length - 1 || lower > upper
+        ? points[index].position
+        : Math.max(lower, Math.min(upper, position)),
+      rate: Math.max(0.25, Math.min(4, rate)),
+    };
     setPreset("custom");
-    setPoints(
-      points.map((p, i) =>
-        i === index ? { ...p, [key]: Math.max(min, Math.min(max, value)) } : p
-      )
-    );
+    setPoints(points.map((p, i) => i === index ? next : p));
   };
   const addPoint = () => {
     let index = 1;
@@ -113,6 +183,7 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
         index = i;
     const position = (points[index - 1].position + points[index].position) / 2;
     setPreset("custom");
+    selectPoint(index);
     setPoints([
       ...points.slice(0, index),
       { position, rate: curveRate(points, position) },
@@ -199,7 +270,14 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
     }
   };
   return (
-    <details className="mx-3 my-1 rounded-md border border-surface-divider px-2 py-1.5 text-xs">
+    <details
+      className="mx-3 my-1 rounded-md border border-surface-divider px-2 py-1.5 text-xs"
+      onToggle={(e) => {
+        if (e.currentTarget.open) {
+          e.currentTarget.scrollIntoView({ block: "start", inline: "nearest" });
+        }
+      }}
+    >
       <summary className="cursor-pointer font-medium">
         {t("speedCurve")}
       </summary>
@@ -212,6 +290,7 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
             const key = e.target.value as keyof typeof presets;
             if (!presets[key]) return;
             setPreset(key);
+            selectPoint(Math.floor((presets[key].length - 1) / 2));
             setPoints(
               presets[key].map((rate, i, all) => ({
                 position: i / (all.length - 1),
@@ -227,92 +306,66 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
             </option>
           ))}
         </select>
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 220 70"
-          className="w-full rounded bg-surface-panel"
-        >
-          <path
-            d="M 5 52.8 H 215 M 5 8 V 64"
-            fill="none"
-            stroke="var(--border)"
-          />
-          <polyline
-            points={points
-              .map(
-                (p) =>
-                  `${5 + 210 * p.position},${64 - ((p.rate - 0.25) * 56) / 3.75}`
-              )
-              .join(" ")}
-            stroke="var(--primary)"
-            fill="none"
-            strokeWidth={2}
-          />
-          {points.map((p, i) => (
-            <circle
-              key={i}
-              cx={5 + 210 * p.position}
-              cy={64 - ((p.rate - 0.25) * 56) / 3.75}
-              r={3}
-              fill="var(--primary)"
-            />
-          ))}
-        </svg>
-        <div className="grid gap-1">
-          {points.map((p, i) => (
-            <div key={i} className="flex items-center gap-1">
-              <input
-                type="number"
-                aria-label={`${t("pointPosition")} ${i + 1}`}
-                value={Number((100 * p.position).toFixed(2))}
-                min={0}
-                max={100}
-                step={1}
-                disabled={i === 0 || i === points.length - 1}
-                onChange={(e) =>
-                  editPoint(i, "position", e.currentTarget.valueAsNumber / 100)
-                }
-                className={control + " w-14"}
-              />
-              <span>%</span>
-              <input
-                type="number"
-                aria-label={`${t("pointSpeed")} ${i + 1}`}
-                value={Number(p.rate.toFixed(3))}
-                min={0.25}
-                max={4}
-                step={0.05}
-                onChange={(e) =>
-                  editPoint(i, "rate", e.currentTarget.valueAsNumber)
-                }
-                className={control + " w-16"}
-              />
-              <span>×</span>
-              {i > 0 && i < points.length - 1 && (
-                <button
-                  type="button"
-                  className={button}
-                  aria-label={t("removeSpeedPoint")}
-                  onClick={() => {
-                    setPreset("custom");
-                    setPoints(points.filter((_, n) => n !== i));
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            className={button}
-            disabled={points.length >= 32}
-            onClick={addPoint}
-          >
-            {t("addSpeedPoint")}
+        <CurveChart points={points} active={active} select={selectPoint} move={editPoint} />
+        <div className="flex items-center gap-1">
+          <button type="button" className="tve-icon" title={t("previousPoint")}
+            disabled={active === 0} onClick={() => selectPoint(active - 1)}>
+            <ChevronLeft />
           </button>
+          <span className="tabular-nums">
+            {t("curvePoint")} {active + 1} <span className="text-muted-foreground">/ {points.length}</span>
+          </span>
+          <button type="button" className="tve-icon" title={t("nextPoint")}
+            disabled={active === points.length - 1} onClick={() => selectPoint(active + 1)}>
+            <ChevronRight />
+          </button>
+          <div className="ml-auto flex">
+            <button type="button" className="tve-icon" title={t("removeSpeedPoint")}
+              disabled={fixed} onClick={() => {
+                setPreset("custom");
+                setPoints(points.filter((_, i) => i !== active));
+              }}>
+              <Minus />
+            </button>
+            <button type="button" className="tve-icon" title={t("addSpeedPoint")}
+              disabled={points.length >= 32} onClick={addPoint}>
+              <Plus />
+            </button>
+          </div>
+        </div>
+        <div className="tve-row">
+          <span>{t("position")}</span>
+          <div>
+            <Parameter
+              key={active}
+              label={t("pointPosition") + " " + (active + 1)}
+              value={Number((point.position * 100).toFixed(2))}
+              min={fixed ? 0 : Number((100 * points[active - 1].position + 0.5).toFixed(2))}
+              max={fixed ? 100 : Number((100 * points[active + 1].position - 0.5).toFixed(2))}
+              step={0.01}
+              unit="%"
+              disabled={fixed}
+              onChange={(v) => editPoint(active, v / 100, point.rate)}
+            />
+          </div>
+        </div>
+        <div className="tve-row">
+          <span>{t("speed")}</span>
+          <div>
+            <Parameter
+              key={active}
+              label={t("pointSpeed") + " " + (active + 1)}
+              value={Number(point.rate.toFixed(3))}
+              min={0.25}
+              max={4}
+              step={0.05}
+              reset={1}
+              unit="×"
+              onChange={(v) => editPoint(active, point.position, v)}
+            />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-1">
             <input
               type="checkbox"
@@ -321,18 +374,18 @@ export function SpeedCurveControls({ element }: { element: VideoElement }) {
             />
             {t("reverseClip")}
           </label>
+          <output
+            aria-label={t("retimedDuration")}
+            className="tabular-nums text-surface-muted-foreground"
+          >
+            {t("retimedDuration")} · {recipe.outputSeconds.toFixed(2)}{" "}
+            {t("seconds")}
+          </output>
         </div>
-        <output
-          aria-label={t("retimedDuration")}
-          className="tabular-nums text-surface-muted-foreground"
-        >
-          {t("retimedDuration")} · {recipe.outputSeconds.toFixed(2)}{" "}
-          {t("seconds")}
-        </output>
         <div className="flex gap-2">
           <button
             type="button"
-            className={button}
+            className="flex-1 rounded-md bg-primary px-2 py-2 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
             disabled={
               !host.upload ||
               state.config.tracks?.some(

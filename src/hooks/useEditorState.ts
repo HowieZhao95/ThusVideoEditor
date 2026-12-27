@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  createElement,
   useCallback,
   useContext,
   useEffect,
@@ -12,7 +13,8 @@ import {
   type Dispatch,
   type ReactNode,
 } from "react";
-import { createElement } from "react";
+import { layerName, makeSplitNamer, uniqueName } from "../lib/editor-names";
+import { GestureContext, type Gesture } from "../ui/gesture";
 import { normalizeMediaReference } from "../media-environment";
 import type { VideoEditorCommands } from "../commands";
 import { rippleDeleteElement, insertElementBefore } from "../lib/timeline-document-edits";
@@ -67,7 +69,10 @@ export interface OriginalRect {
 
 export interface EditorState {
   config: VideoStudioConfig;
+  /** Only set on a speculative reduction, never persisted. */
+  previewing?: boolean;
   selectedElementId: string | null;
+  selectedElementIds?: string[];
   selectedAudioTrackId: string | null;
   selectedGroupId: string | null;
   selectedTrackId: string | null;
@@ -109,7 +114,7 @@ export type EditorAction =
   | { type: "EDIT_KEYFRAME"; elementId: string; channel: KeyframeChannel; atFrame: number; value?: number }
   | { type: "APPLY_MOTION_PRESET"; elementId: string; preset: MotionPreset }
   | { type: "TRIM_ELEMENT"; elementId: string; from: number; duration: number; trimStart: number; sourceDurationFrames?: number }
-  | { type: "ADD_ELEMENT"; element: Element }
+  | { type: "ADD_ELEMENT"; element: Element; autoTrack?: boolean }
   | { type: "IMPORT_MEDIA"; items: TimelineImport[]; atFrame: number; trackId: string | null }
   | { type: "NORMALIZE_AUDIO"; clipId: string; expected: string; gain: number; audioId: string }
   | { type: "ADD_RECOGNIZED_CAPTIONS"; clipId: string; src: string; segments: SpeechSegment[]; trackName: string }
@@ -136,6 +141,7 @@ export type EditorAction =
       patch: Partial<
         Pick<
           VideoStudioConfig,
+          | "name"
           | "width"
           | "height"
           | "resolution"
@@ -149,7 +155,8 @@ export type EditorAction =
     }
   | { type: "RESIZE_CANVAS"; width: number; height: number; resolution?: string; aspectRatio?: string; scaleContent?: boolean }
   | { type: "SET_FPS"; fps: number }
-  | { type: "SELECT_ELEMENT"; elementId: string | null }
+  | { type: "SELECT_ELEMENT"; elementId: string | null; additive?: boolean }
+  | { type: "UPDATE_TRANSFORMS"; changes: {id:string; patch: Partial<OriginalRect>}[]; atFrame:number }
   | { type: "SELECT_AUDIO_TRACK"; trackId: string | null }
   | { type: "SET_FRAME"; frame: number }
   | { type: "SET_ZOOM"; zoomLevel: number }
@@ -190,7 +197,7 @@ export type EditorAction =
 
 /** Check if clip [from, from+duration) overlaps any placed clip on the given track */
 function wouldOverlap(
-  placed: Array<{ trackId: string; from: number; duration: number }>,
+  placed: Array<{ trackId?: string; from: number; duration: number }>,
   trackId: string,
   from: number,
   duration: number,
@@ -334,7 +341,9 @@ function placeAudioTrack(config: VideoStudioConfig, audio: AudioTrack): { tracks
 const MAX_HISTORY = 50;
 
 function pushHistory(state: EditorState): EditorState {
-  const newHistory = state.history.slice(0, state.historyIndex + 1);
+  if (state.previewing) return state;
+  const newHistory = state.history.slice(0, state.historyIndex);
+  newHistory.push(state.config);
   newHistory.push(structuredClone(state.config));
   if (newHistory.length > MAX_HISTORY) newHistory.shift();
   return {
@@ -377,7 +386,7 @@ export function editorReducer(
       return {
         ...pushHistory(state),
         config: normalizeTracksOnConfig(action.config),
-        selectedElementId: null,
+        selectedElementId: null, selectedElementIds: undefined,
         selectedAudioTrackId: null,
         selectedGroupId: null,
       };
@@ -387,6 +396,9 @@ export function editorReducer(
         if (el.id !== action.elementId) return el;
         const patch = action.atFrame === undefined ? action.patch : stageTransformPatch(el, action.patch, action.atFrame);
         const updated = applySubtitleElementPatch(el, patch);
+        if (updated.autoName && updated.type === "text" && "content" in patch) {
+          updated.name = uniqueName(layerName(updated, el.name), elements.filter(e => e.id !== el.id).map(e => e.name));
+        }
         if(updated.type==="text"&&updated.narration&&updated.narration.text!==updated.content)updated.narration={...updated.narration,status:"outdated"};
         if(updated.type==="video" && el.type==="video" && updated.src!==el.src) {
           delete updated.stabilization; delete updated.retimeSource; delete updated.camera;
@@ -397,6 +409,18 @@ export function editorReducer(
         return updated.type === "video" && updated.linkedAudioId ? { ...updated, volume: 0 } : updated;
       }));
 
+    case "UPDATE_TRANSFORMS": {
+      const edits = new Map(action.changes.map(item => [item.id, item.patch]));
+      const locked = new Set(state.config.tracks?.filter(t => t.locked).map(t => t.id));
+      const allowed = state.config.elements.filter(e => edits.has(e.id) && !locked.has(e.trackId ?? "V1"));
+      if (!allowed.length || allowed.length !== edits.size) return state;
+      return updateElements(state, items => items.map(el => {
+        const patch = edits.get(el.id);
+        if (!patch) return el;
+        const keyed = el.keyframes && action.atFrame >= el.from && action.atFrame < el.from + el.duration;
+        return applySubtitleElementPatch(el, keyed ? stageTransformPatch(el, patch, action.atFrame) : patch);
+      }));
+    }
     case "EDIT_KEYFRAME": {
       const element = state.config.elements.find((item) => item.id === action.elementId);
       if (!element || state.config.tracks?.some((track) => track.id === (element.trackId ?? "V1") && track.locked)) return state;
@@ -487,12 +511,28 @@ export function editorReducer(
       const config = appendTimelineMedia(state.config, action.items, action.atFrame, action.trackId);
       if (config === state.config) return state;
       const first = action.items[0];
-      return { ...pushHistory(state), config, selectedGroupId: null,
+      return { ...pushHistory(state), config, selectedGroupId: null, selectedElementIds: undefined,
         selectedAudioTrackId: first.kind === "audio" ? first.id : null, selectedElementId: first.kind === "audio" ? null : first.id };
     }
     case "ADD_ELEMENT": {
       // Auto-assign trackId to first video track if missing
       let element = action.element;
+      if (action.autoTrack) {
+        // Keep titles and shapes above footage, even if all existing lanes are occupied.
+        const tracks = state.config.tracks ?? DEFAULT_TRACKS;
+        const top = tracks.find(track => track.type === "video");
+        if (top && !top.locked && !wouldOverlap([...state.config.elements, ...(state.config.groups ?? [])],
+          top.id, element.from, element.duration)) {
+          element = { ...element, trackId: top.id };
+        } else {
+          let n = 1;
+          while (tracks.some(t => t.id === "V" + n)) n++;
+          const lane: Track = {id:"V"+n, name:"V"+n, type:"video", locked:false, muted:false};
+          const next = updateElements(state, els => [...els, {...element,trackId:lane.id}]);
+          return {...next, config:{...next.config, tracks:[lane,...tracks]}, selectedElementId:element.id,
+            selectedElementIds:undefined, selectedAudioTrackId:null, selectedGroupId:null};
+        }
+      }
       if (!element.trackId) {
         const tracks = state.config.tracks ?? DEFAULT_TRACKS;
         const firstVideo = tracks.find((t) => t.type === "video");
@@ -502,7 +542,7 @@ export function editorReducer(
       }
       return {
         ...updateElements(state, (elements) => [...elements, element]),
-        selectedElementId: element.id,
+        selectedElementId: element.id, selectedElementIds: undefined, selectedAudioTrackId: null, selectedGroupId: null,
       };
     }
 
@@ -588,19 +628,49 @@ export function editorReducer(
     }
 
     case "DUPLICATE_ELEMENT": {
-      const el = state.config.elements.find(
-        (e) => e.id === action.elementId,
-      );
-      if (!el) return state;
-      const copy = {
+      const { config } = state;
+      const el = config.elements.find((e) => e.id === action.elementId);
+      if (!el || config.tracks?.some((lane) => lane.id === el.trackId && lane.locked)) return state;
+      // Use the first gap that fits without moving a neighbouring clip.
+      let from = el.from + el.duration;
+      const lane = [...config.elements, ...(config.groups ?? [])]
+        .filter((clip) => (clip.trackId ?? "V1") === (el.trackId ?? "V1"))
+        .sort((a, b) => a.from - b.from);
+      for (const other of lane) {
+        if (other.from >= from + el.duration) break;
+        from = Math.max(from, other.from + other.duration);
+      }
+      const copy: Element = {
         ...el,
         id: `${el.id}-dup-${Date.now()}`,
-        name: `${el.name} (copy)`,
-        from: el.from + el.duration,
-      } as Element;
+        name: uniqueName(el.name, config.elements.map((e) => e.name)),
+        from,
+      };
+      let next = config;
+      if (copy.type === "video" && copy.linkedAudioId) {
+        // The duplicate must never edit or delete the original's linked audio.
+        const source = config.audioTracks?.find((clip) => clip.id === copy.linkedAudioId);
+        if (source && copy.audioLinked !== false) {
+          const placed = placeAudioTrack(config, {
+            ...source,
+            id: copy.id + "-audio",
+            linkedVideoId: copy.id,
+            from: Math.max(0, from + source.from - el.from),
+            name: uniqueName(source.name, (config.audioTracks ?? []).map((clip) => clip.name)),
+            ...(source.audioTreatment && { audioTreatment: { ...source.audioTreatment, siblingId: undefined } }),
+          });
+          copy.linkedAudioId = placed.audio.id;
+          next = { ...config, tracks: placed.tracks, audioTracks: [...(config.audioTracks ?? []), placed.audio] };
+        } else {
+          delete copy.linkedAudioId;
+          delete copy.audioLinked;
+        }
+      }
       return {
-        ...updateElements(state, (elements) => [...elements, copy]),
-        selectedElementId: copy.id,
+        ...pushHistory(state),
+        config: { ...next, elements: [...config.elements, copy] },
+        selectedElementId: copy.id, selectedElementIds: undefined,
+        selectedGroupId: null, selectedAudioTrackId: null, cropEditingId: null,
       };
     }
 
@@ -644,7 +714,7 @@ export function editorReducer(
         const second: Record<string, unknown> = {
           ...el,
           id: newSecondId,
-          name: `${el.name} (2)`,
+          ...makeSplitNamer(state.config)(el),
           from: action.atFrame,
           duration: el.duration - relativeFrame,
           enter: undefined,
@@ -686,7 +756,7 @@ export function editorReducer(
         ...at,
         id: newId,
         linkedVideoId: linkedVideo?.type === "video" && linkedVideo.audioLinked === false ? undefined : at.linkedVideoId,
-        name: `${at.name} (2)`,
+        ...makeSplitNamer(state.config)(at),
         from: action.atFrame,
         duration: at.duration - relativeFrame,
         // Advance trimStart so the second half continues from the cut point
@@ -767,7 +837,7 @@ export function editorReducer(
             track,
           ],
         },
-        selectedAudioTrackId: track.id,
+        selectedAudioTrackId: track.id, selectedElementId:null, selectedElementIds:undefined, selectedGroupId:null,
       };
     }
 
@@ -945,9 +1015,18 @@ export function editorReducer(
       // If the element belongs to a group, auto-select the group
       const elGroupMap = buildElementToGroupMap(state.config.groups);
       const ownerGroup = action.elementId ? elGroupMap.get(action.elementId) : undefined;
+      if (action.additive && action.elementId && state.selectedElementId && !state.selectedGroupId && !ownerGroup) {
+        const ids = new Set(state.selectedElementIds ?? [state.selectedElementId]);
+        if (ids.has(action.elementId)) ids.delete(action.elementId);
+        else ids.add(action.elementId);
+        return {...state, selectedElementId:[...ids].at(-1) ?? null, selectedElementIds:ids.size > 1 ? [...ids] : undefined,
+          cropEditingId:null, cutComparison:null};
+      }
       return {
         ...state,
         selectedElementId: action.elementId,
+        selectedElementIds: undefined,
+        cutComparison:null,
         ...(action.elementId !== state.selectedElementId ? { cropEditingId: null, cropAspect: "free" } : {}),
         selectedAudioTrackId: null,
         selectedGroupId: ownerGroup?.id ?? null,
@@ -957,8 +1036,8 @@ export function editorReducer(
     case "SELECT_AUDIO_TRACK":
       return {
         ...state,
-        selectedAudioTrackId: action.trackId,
-        selectedElementId: null,
+        selectedAudioTrackId: action.trackId, cropEditingId:null, cutComparison:null,
+        selectedElementId: null, selectedElementIds: undefined,
         selectedGroupId: null,
       };
 
@@ -987,7 +1066,7 @@ export function editorReducer(
       if (action.playing && !state.isPlaying) {
         setPlaybackClockFrame(state.currentFrame);
       }
-      return { ...state, isPlaying: action.playing };
+      return { ...state, isPlaying: action.playing, ...(action.playing ? { cropEditingId: null } : {}) };
     }
 
     case "UNDO": {
@@ -996,6 +1075,7 @@ export function editorReducer(
       return {
         ...state,
         config: structuredClone(state.history[newIndex]),
+        history: state.history.map((entry, i) => i === state.historyIndex ? state.config : entry),
         historyIndex: newIndex,
       };
     }
@@ -1064,8 +1144,11 @@ export function editorReducer(
 
     case "UPDATE_TRACK": {
       const withHistory = pushHistory(state);
+      const editing = state.config.elements.find((el) => el.id === state.cropEditingId);
       return {
         ...withHistory,
+        ...((action.patch.locked || action.patch.hidden) && editing?.trackId === action.trackId ?
+            { cropEditingId: null } : {}),
         config: {
           ...withHistory.config,
           tracks: (withHistory.config.tracks ?? []).map((t) =>
@@ -1137,7 +1220,7 @@ export function editorReducer(
       return {
         ...state,
         selectedGroupId: action.groupId,
-        selectedElementId: null,
+        selectedElementId: null, selectedElementIds: undefined,
         selectedAudioTrackId: null,
       };
 
@@ -1174,10 +1257,11 @@ export function editorReducer(
         childIdMap.set(cid, `${cid}-split-${now}`);
       }
 
+      const splitName = makeSplitNamer(withHistory.config);
       const second: GroupInfo = {
         ...group,
         id: newGroupId,
-        name: `${group.name} (2)`,
+        ...splitName(group),
         childIds: group.childIds.map((cid) => childIdMap.get(cid)!),
         from: action.atFrame,
         duration: group.duration - relFrame,
@@ -1197,7 +1281,7 @@ export function editorReducer(
           newElements.push({
             ...el,
             id: newId,
-            name: `${el.name} (2)`,
+            ...splitName(el),
             from: action.atFrame,
             duration: group.duration - relFrame,
             ...(curves && { keyframes: curves[1] }),
@@ -1256,7 +1340,10 @@ export function editorReducer(
       return { ...state, cropAspect: action.aspect };
 
     case "SET_CROP_EDITING":
-      return { ...state, cropEditingId: action.elementId };
+      return {
+        ...state, cropEditingId: action.elementId,
+        ...(action.elementId && state.isPlaying ? { isPlaying: false, currentFrame: getPlaybackClockFrame() } : {}),
+      };
 
     case "REQUEST_TEXT_EDIT":
       return { ...state, pendingTextEdit: action.elementId };
@@ -1335,7 +1422,7 @@ export function createInitialState(config: VideoStudioConfig): EditorState {
   }
   return {
     config: normalized,
-    selectedElementId: null,
+    selectedElementId: null, selectedElementIds: undefined,
     selectedAudioTrackId: null,
     selectedGroupId: null,
     selectedTrackId: null,
@@ -1371,11 +1458,7 @@ export function EditorProvider({
     createInitialState,
   );
 
-  return createElement(
-    EditorContext.Provider,
-    { value: { state, dispatch } },
-    children,
-  );
+  return createElement(EditSession, { state, dispatch }, children);
 }
 
 // ---------------------------------------------------------------------------
@@ -1388,6 +1471,7 @@ const DOCUMENT_ACTIONS = new Set<EditorAction["type"]>([
   "REPAIR_VIDEO_SOURCES",
   "UPDATE_ELEMENT",
   "EDIT_KEYFRAME",
+  "UPDATE_TRANSFORMS",
   "APPLY_MOTION_PRESET",
   "TRIM_ELEMENT",
   "ADD_ELEMENT",
@@ -1437,11 +1521,53 @@ const DOCUMENT_ACTIONS = new Set<EditorAction["type"]>([
 /** Whether the surrounding editor is canvas-backed (controlled). Panels use
  * this to hide canvas-native styling controls (text/shape appearance is
  * edited directly on the canvas in that mode). */
+/** Whether the surrounding editor is canvas-backed (controlled). Panels use
+ * this to hide canvas-native styling controls (text/shape appearance is
+ * edited directly on the canvas in that mode). */
 const CanvasBackedContext = createContext(false);
 
 export function useIsCanvasBacked(): boolean {
   return useContext(CanvasBackedContext);
 }
+
+// Capture only the callback of the active input. Other events (playback, imports,
+// host edits) continue through the real dispatch and never join the gesture.
+function EditSession({ state, dispatch, children }: EditorContextValue & { children?: ReactNode }) {
+  type Draft = { owner: symbol; action: EditorAction };
+  const collecting = useRef<EditorAction[] | null>(null);
+  const pending = useRef<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const send = useCallback<Dispatch<EditorAction>>((action) => {
+    if (collecting.current) collecting.current.push(action);
+    else dispatch(action);
+  }, [dispatch]);
+  const gesture = useMemo<Gesture>(() => ({
+    preview(owner, edit) {
+      const actions: EditorAction[] = [];
+      collecting.current = actions;
+      try { edit(); } finally { collecting.current = null; }
+      if (!actions.length) return false; // Local form state, such as a curve draft.
+      if (actions.length > 1) throw new Error("A parameter must emit one atomic action");
+      pending.current = { owner, action: actions[0] };
+      setDraft(pending.current);
+      return true;
+    },
+    end(owner, commit) {
+      const current = pending.current;
+      if (current?.owner !== owner) return;
+      pending.current = null;
+      setDraft(null);
+      if (commit) dispatch(current.action);
+    },
+  }), [dispatch]);
+  const visible = useMemo(() => {
+    if (!draft) return state;
+    return editorReducer({ ...state, previewing: true }, draft.action);
+  }, [draft, state]);
+  return createElement(GestureContext.Provider, { value: gesture },
+    createElement(EditorContext.Provider, { value: { state: visible, dispatch: send } }, children));
+}
+
 
 /**
  * Controlled provider for canvas-backed video editing.
@@ -1533,6 +1659,7 @@ export function ControlledEditorProvider({
     return {
       ...uiState,
       config,
+      selectedElementIds: uiState.selectedElementIds?.filter(id => elementIds.has(id)),
       canUndo: commands.canUndo?.(),
       canRedo: commands.canRedo?.(),
       selectedElementId:
@@ -1555,7 +1682,7 @@ export function ControlledEditorProvider({
   return createElement(
     CanvasBackedContext.Provider,
     { value: commands.presentation !== "composition" },
-    createElement(EditorContext.Provider, { value: { state, dispatch } }, children),
+    createElement(EditSession, { state, dispatch }, children),
   );
 }
 

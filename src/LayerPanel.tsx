@@ -1,211 +1,257 @@
 "use client";
 
-import { Plus, Trash2 } from "lucide-react";
-import { useEditorState } from "./hooks/useEditorState";
+import { memo, useState } from "react";
 import {
-  ELEMENT_TYPE_COLORS,
-  AUDIO_TRACK_COLOR,
+  Captions,
+  ChevronDown,
+  Component,
+  Eye,
+  EyeOff,
+  Film,
+  Group,
+  Image,
+  Lock,
+  LockOpen,
+  Music2,
+  Plus,
+  Search,
+  Shapes,
+  Trash2,
+  Type,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { useEditorState, useIsCanvasBacked, type EditorState } from "./hooks/useEditorState";
+import { useVideoEditorI18n } from "./useVideoEditorI18n";
+import {
   DEFAULT_TRACKS,
+  buildElementToGroupMap,
+  type AudioTrack,
+  type Element,
+  type GroupInfo,
   type Track,
 } from "./types";
 
-export function LayerPanel() {
-  const { state, dispatch } = useEditorState();
-  const tracks: Track[] = state.config.tracks ?? [...DEFAULT_TRACKS];
-  const elements = state.config.elements;
-  const audioClips = state.config.audioTracks ?? [];
+export function LayerIcon({ item }: { item: Element | AudioTrack | GroupInfo }) {
+  const Icon =
+    "childIds" in item
+      ? Group
+      : !("type" in item)
+        ? Music2
+        : item.type === "text"
+          ? item.role === "subtitle"
+            ? Captions
+            : Type
+          : item.type === "video"
+            ? Film
+            : item.type === "image"
+              ? Image
+              : item.type === "shape"
+                ? Shapes
+                : Component;
+  return <Icon size={14} aria-hidden="true" />;
+}
 
+export function TrackSwitches({ track, includeVideoMute = false }: { track: Track; includeVideoMute?: boolean }) {
+  const { dispatch } = useEditorState();
+  const t = useVideoEditorI18n();
   return (
-    <div className="h-full flex flex-col bg-neutral-900/70 backdrop-blur-xl border-r border-white/[0.06]">
-      {/* Header */}
-      <div className="flex items-center justify-between p-3 border-b border-white/[0.06]">
-        <span className="text-[11px] font-medium uppercase tracking-wider text-white/40">
-          Layers
-        </span>
-        <span className="text-[10px] text-white/20">
-          {elements.length + audioClips.length}
-        </span>
-      </div>
-
-      {/* Track groups */}
-      <div className="flex-1 overflow-y-auto py-1">
-        {tracks.map((track) => {
-          const isAudio = track.type === "audio";
-          const trackColor = isAudio ? AUDIO_TRACK_COLOR : "#6366f1";
-          const trackElements = isAudio
-            ? []
-            : [...elements]
-                .filter((el) => el.trackId === track.id)
-                .reverse();
-          const trackAudio = isAudio
-            ? [...audioClips]
-                .filter((at) => at.trackId === track.id)
-                .reverse()
-            : [];
-          const clipCount = trackElements.length + trackAudio.length;
-
-          return (
-            <div key={track.id} className="mb-1">
-              {/* Track header */}
-              <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] text-white/30 uppercase tracking-wider">
-                <div
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: trackColor }}
-                />
-                <span className="flex-1">{track.name}</span>
-                <span className="text-white/15">{clipCount}</span>
-              </div>
-
-              {/* Video element clips */}
-              {trackElements.map((el) => {
-                const isSelected = state.selectedElementId === el.id;
-                const color = ELEMENT_TYPE_COLORS[el.type];
-
-                return (
-                  <div
-                    key={el.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() =>
-                      dispatch({ type: "SELECT_ELEMENT", elementId: el.id })
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        dispatch({ type: "SELECT_ELEMENT", elementId: el.id });
-                      }
-                    }}
-                    className={`group flex items-center gap-2 w-full px-2.5 py-1.5 mx-1.5 rounded-md cursor-pointer select-none transition-colors duration-150 hover:bg-white/[0.06] ${
-                      isSelected
-                        ? "bg-white/[0.10] ring-1.5 ring-white/60"
-                        : ""
-                    }`}
-                    style={{ width: "calc(100% - 12px)" }}
-                  >
-                    <div
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: color }}
-                    />
-                    <span
-                      className={`flex-1 text-sm truncate text-left ${
-                        isSelected
-                          ? "text-white/90"
-                          : "text-white/60 group-hover:text-white/80"
-                      }`}
-                    >
-                      {el.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        dispatch({ type: "DELETE_ELEMENT", elementId: el.id });
-                      }}
-                      className="h-5 w-5 shrink-0 rounded text-white/30 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-all duration-150 flex items-center justify-center"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })}
-
-              {/* Audio clips */}
-              {trackAudio.map((at) => {
-                const isSelected = state.selectedAudioTrackId === at.id;
-
-                return (
-                  <div
-                    key={at.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() =>
-                      dispatch({
-                        type: "SELECT_AUDIO_TRACK",
-                        trackId: at.id,
-                      })
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        dispatch({
-                          type: "SELECT_AUDIO_TRACK",
-                          trackId: at.id,
-                        });
-                      }
-                    }}
-                    className={`group flex items-center gap-2 w-full px-2.5 py-1.5 mx-1.5 rounded-md cursor-pointer select-none transition-colors duration-150 hover:bg-white/[0.06] ${
-                      isSelected
-                        ? "bg-white/[0.10] ring-1.5 ring-white/60"
-                        : ""
-                    }`}
-                    style={{ width: "calc(100% - 12px)" }}
-                  >
-                    <div
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: AUDIO_TRACK_COLOR }}
-                    />
-                    <span
-                      className={`flex-1 text-sm truncate text-left ${
-                        isSelected
-                          ? "text-white/90"
-                          : "text-white/60 group-hover:text-white/80"
-                      }`}
-                    >
-                      {at.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        dispatch({
-                          type: "DELETE_AUDIO_TRACK",
-                          trackId: at.id,
-                        });
-                      }}
-                      className="h-5 w-5 shrink-0 rounded text-white/30 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-all duration-150 flex items-center justify-center"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Add button */}
-      <div className="p-1.5">
+    <>
+      <button
+        type="button"
+        aria-pressed={track.locked}
+        title={t(track.locked ? "unlockTrack" : "lockTrack")}
+        onClick={() => dispatch({ type: "UPDATE_TRACK", trackId: track.id, patch: { locked: !track.locked } })}
+      >
+        {track.locked ? <Lock /> : <LockOpen />}
+      </button>
+      {track.type === "video" && (
         <button
           type="button"
-          onClick={() => {
-            const id = `text-${Date.now()}`;
-            dispatch({
-              type: "ADD_ELEMENT",
-              element: {
-                id,
-                type: "text",
-                name: "Text",
-                from: state.currentFrame,
-                duration: 60,
-                x: 10,
-                y: 30,
-                width: 80,
-                height: 40,
-                opacity: 1,
-                content: "New Text",
-                fontSize: 48,
-                fontFamily: "Inter",
-                fontWeight: 700,
-                color: "#ffffff",
-                textAlign: "center",
-              },
-            });
-          }}
-          className="w-full h-8 rounded-md border border-dashed border-white/[0.1] hover:border-white/[0.2] hover:bg-white/[0.04] text-white/30 hover:text-white/50 text-xs transition-all duration-200 flex items-center justify-center gap-1"
+          title={t(track.hidden ? "showTrack" : "hideTrack")}
+          aria-pressed={!!track.hidden}
+          onClick={() => dispatch({ type: "UPDATE_TRACK", trackId: track.id, patch: { hidden: !track.hidden } })}
         >
-          <Plus className="h-3 w-3" />
-          Add Element
+          {track.hidden ? <EyeOff /> : <Eye />}
         </button>
-      </div>
+      )}
+      {(track.type === "audio" || includeVideoMute) && (
+        <button
+          type="button"
+          title={t(track.muted ? "unmuteTrack" : "muteTrack")}
+          aria-pressed={track.muted}
+          onClick={() => dispatch({ type: "UPDATE_TRACK", trackId: track.id, patch: { muted: !track.muted } })}
+        >
+          {track.muted ? <VolumeX /> : <Volume2 />}
+        </button>
+      )}
+    </>
+  );
+}
+
+type Item = Element | AudioTrack | GroupInfo;
+
+export function LayerPanel({ onAdd }: { onAdd?: () => void }) {
+  const { state, dispatch } = useEditorState();
+  const t = useVideoEditorI18n();
+  const [search, setSearch] = useState("");
+  return (
+    <div className="tve-layers">
+      <label className="tve-search">
+        <Search size={14} />
+        <input
+          type="search"
+          aria-label={t("searchLayers")}
+          placeholder={t("searchLayers")}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+      </label>
+      <LayerList
+        search={search}
+        dispatch={dispatch}
+        config={state.config}
+        selectedGroupId={state.selectedGroupId}
+        selectedAudioTrackId={state.selectedAudioTrackId}
+        selectedElementId={state.selectedElementId}
+        selectedElementIds={state.selectedElementIds}
+        selectedTrackId={state.selectedTrackId}
+      />
+      {onAdd && (
+        <button type="button" className="tve-layer-add" onClick={onAdd}>
+          <Plus size={14} />
+          {t("addText")}
+        </button>
+      )}
     </div>
   );
 }
+
+// Keep the add action live while seeking without rebuilding every layer row.
+type LayerListProps = Pick<EditorState,
+  "config" | "selectedGroupId" | "selectedAudioTrackId" | "selectedElementId" | "selectedElementIds" | "selectedTrackId"
+> & { search: string; dispatch: ReturnType<typeof useEditorState>["dispatch"] };
+
+const LayerList = memo(function LayerList(state: LayerListProps) {
+  const { config, dispatch, search } = state;
+  const canvasBacked = useIsCanvasBacked();
+  const t = useVideoEditorI18n();
+  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const tracks = config.tracks ?? DEFAULT_TRACKS;
+  const groupFor = buildElementToGroupMap(config.groups);
+  const children = new Map(config.elements.map((item) => [item.id, item]));
+  const query = search.trim().toLocaleLowerCase();
+  const matches = (item: Item) => item.name.toLocaleLowerCase().includes(query);
+  const members = (group: GroupInfo) => group.childIds.flatMap((id) => children.get(id) ?? []);
+  const lanes = new Map<string, Item[]>();
+  const collect = (item: Item, defaultId: string) => {
+    if (query && !matches(item) && !("childIds" in item && members(item).some(matches))) return;
+    const lane = item.trackId ?? defaultId;
+    const list = lanes.get(lane) ?? [];
+    list.push(item);
+    lanes.set(lane, list);
+  };
+  for (const item of config.elements) if (!groupFor.has(item.id)) collect(item, "V1");
+  for (const item of config.groups ?? []) collect(item, "V1");
+  for (const item of config.audioTracks ?? []) collect(item, "A1");
+
+  const row = (item: Item, track: Track, nested = false): React.ReactNode => {
+    const group = "childIds" in item;
+    const audio = !group && !("type" in item);
+    const selected = group
+      ? item.id === state.selectedGroupId
+      : audio
+        ? item.id === state.selectedAudioTrackId
+        : item.id === state.selectedElementId || !!state.selectedElementIds?.includes(item.id);
+    const expanded = !!query || !collapsed.has(item.id);
+    return (
+      <li key={item.id}>
+        <div className="tve-layer" data-selected={selected || undefined}>
+          {group && (
+            <button
+              type="button"
+              className="tve-icon"
+              aria-label={item.name}
+              aria-expanded={expanded}
+              disabled={!!query}
+              onClick={() => {
+                const next = new Set(collapsed);
+                if (expanded) next.add(item.id);
+                else next.delete(item.id);
+                setCollapsed(next);
+              }}
+            >
+              <ChevronDown />
+            </button>
+          )}
+          <button
+            type="button"
+            className="tve-layer-pick"
+            title={item.name}
+            aria-pressed={selected}
+            onClick={(event) => {
+              const additive = !canvasBacked && !nested && (event.ctrlKey || event.metaKey || event.shiftKey);
+              dispatch({ type: "SET_PLAYING", playing: false });
+              if (!additive) dispatch({ type: "SET_FRAME", frame: item.from });
+              if (group) dispatch({ type: "SELECT_GROUP", groupId: item.id });
+              else if (audio) dispatch({ type: "SELECT_AUDIO_TRACK", trackId: item.id });
+              else dispatch({ type: "SELECT_ELEMENT", elementId: item.id, additive });
+            }}
+          >
+            <LayerIcon item={item} />
+            <span className="truncate">{item.name}</span>
+          </button>
+          {!group && !nested && !track.locked && (
+            <button
+              type="button"
+              className="tve-icon tve-layer-delete"
+              title={t("delete") + " " + item.name}
+              onClick={() =>
+                dispatch(
+                  audio
+                    ? { type: "DELETE_AUDIO_TRACK", trackId: item.id }
+                    : { type: "DELETE_ELEMENT", elementId: item.id }
+                )
+              }
+            >
+              <Trash2 />
+            </button>
+          )}
+        </div>
+        {group && expanded && <ul>{members(item).map((child) => row(child, track, true))}</ul>}
+      </li>
+    );
+  };
+
+  return (
+    <>
+      {lanes.size === 0 && <p className="tve-bin-empty">{t(query ? "noLayerMatch" : "noLayers")}</p>}
+      {tracks.map((track) => {
+        const items = lanes.get(track.id);
+        if (!items) return null;
+        return (
+          <section key={track.id} data-track-hidden={track.type === "video" && track.hidden || undefined}>
+            <div className="tve-layer-track">
+              <button
+                type="button"
+                className="truncate"
+                title={track.name}
+                aria-pressed={state.selectedTrackId === track.id}
+                onClick={() =>
+                  dispatch({ type: "SELECT_TRACK", trackId: state.selectedTrackId === track.id ? null : track.id })
+                }
+              >
+                {track.name}
+              </button>
+              <span>{items.length}</span>
+              <div className="tve-lane-actions">
+                <TrackSwitches track={track} includeVideoMute />
+              </div>
+            </div>
+            <ul>{items.reverse().map((item) => row(item, track))}</ul>
+          </section>
+        );
+      })}
+    </>
+  );
+});

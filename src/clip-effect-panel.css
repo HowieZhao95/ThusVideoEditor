@@ -1,0 +1,78 @@
+/* A single cached still for the gallery. Only the active effect runs a compositor. */
+.tve-fx { padding: 0; margin: 0; min-width: 0; }
+.tve-fx h3 {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 9px; font-size: 13px; font-weight: 600;
+}
+.tve-fx h3 small { margin-left: auto; color: var(--sub); font-weight: 400; font-size: 12px; }
+.tve-fx section { padding: 13px 17px; border-bottom: 1px solid var(--line); }
+.tve-fx-empty { color: var(--sub); font-size: 12px; }
+.tve-fx-active { display: grid; gap: 6px; max-height: 140px; overflow-y: auto; }
+.tve-fx-active li {
+  display: flex; gap: 4px; align-items: center; background: #25262b;
+  border-radius: 6px; padding: 0 5px 0 0;
+}
+.tve-fx-active li:has([aria-pressed=true]) { background: #373147; color: #d3c8ff; }
+.tve-fx-active li > button:first-child {
+  display: flex; padding: 7px; align-items: center; gap: 8px; flex: 1; min-width: 0;
+  text-align: left; font-weight: 500; border-radius: inherit;
+}
+.tve-fx-active button:hover { color: white; }
+.tve-fx-active .tve-icon:hover { color: #ff8e95; }
+.tve-fx-active .tve-fx-still { width: 47px; flex: none; }
+.tve-fx-adjust { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.tve-fx-adjust h3 { margin: 0; }
+.tve-fx-compare { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; }
+.tve-fx-compare > div { position: relative; border-radius: 5px; overflow: hidden; }
+.tve-fx-compare > div > span {
+  position: absolute; top: 5px; left: 5px; background: #101113ba; color: #eee;
+  padding: 2px 5px; font-size: 10px; line-height: 1.4; border-radius: 4px; pointer-events: none;
+}
+.tve-fx-compare img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tve-fx-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 11px 8px; }
+.tve-fx-grid button {
+  display: grid; grid-template-columns: minmax(0,1fr); align-content: start;
+  gap: 5px; border-radius: 5px; color: #cbccd5; font-size: 11px; line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.tve-fx-grid button[aria-pressed=true], .tve-fx-grid button:hover { color: var(--lavender); }
+.tve-fx-grid button[aria-pressed=true] .tve-fx-still,
+.tve-fx-grid button:hover .tve-fx-still { outline: 2px solid var(--lavender); outline-offset: -1px; }
+.tve-fx-still {
+  display: grid; position: relative; overflow: hidden; width: 100%; aspect-ratio: 1.78;
+  border-radius: 5px; background: linear-gradient(155deg,#34546a,#746471 48%,#102636);
+}
+.tve-fx-still::before, .tve-fx-still::after {
+  content: ""; position: absolute; inset: 0;
+}
+.tve-fx-still::before { background: url("./previews/lake.webp") center / cover; }
+.tve-fx-still svg {
+  position: absolute; top: 4px; right: 4px; padding: 2px; z-index: 1;
+  background: #14151ce6; color: #fff; width: 15px; height: 15px; border-radius: 4px;
+}
+.tve-fx-still[data-fx=blur]::before { filter: blur(4px); transform: scale(1.2); }
+.tve-fx-still[data-fx=motionBlur]::before { filter: blur(1.8px); transform: scale(1.6,1.1); }
+.tve-fx-still[data-fx=glow]::before { filter: brightness(1.65) saturate(1.3) blur(.8px); }
+.tve-fx-still[data-fx=film]::before { filter: sepia(.75) contrast(1.1); }
+.tve-fx-still[data-fx=film]::after {
+  background: repeating-linear-gradient(89deg, transparent 0 12px, #f8e4b53b 13px, transparent 14px 28px),
+    radial-gradient(#23130766 .6px, transparent .8px) 0 0 / 3px 2px;
+}
+.tve-fx-still[data-fx=crt]::before { filter: grayscale(1); }
+.tve-fx-still[data-fx=crt]::after { background: repeating-linear-gradient(#0007 0 1px, transparent 2px 3px); }
+.tve-fx-still[data-fx=chromatic]::before { filter: hue-rotate(130deg) saturate(2.2); }
+.tve-fx-still[data-fx=chromatic]::after { background: linear-gradient(120deg,#48d9ed77,#f5167344 65%); }
+.tve-fx-still[data-fx=shake]::before { transform: scale(1.25) rotate(-12deg); filter: blur(.8px); }
+.tve-fx-still:is([data-fx=shake],[data-fx=echo])::after { background: url("./previews/lake.webp") center / cover; opacity: .48; transform: translateX(18%); }
+.tve-fx-still[data-fx=rain]::after { background: repeating-linear-gradient(108deg,#eaefff80 0 1px, transparent 1px 7px); }
+.tve-fx-still[data-fx=snow]::after, .tve-fx-still[data-fx=particles]::after {
+  background: radial-gradient(white 1px, transparent 1.5px) 0 0 / 16px 11px, radial-gradient(white .8px, transparent 1px) 0 0 / 9px 15px;
+  transform: rotate(9deg) scale(1.3);
+}
+.tve-fx-still[data-fx=particles]::after { filter: drop-shadow(0 0 2px orange); background-color: #ff9f2540; }
+.tve-fx-still[data-fx=smoke]::after { background: radial-gradient(ellipse at 65% 75%, #fef9e9d9, transparent 72%), radial-gradient(ellipse at 25% 50%, #d9d4d2db, transparent 59%); }
+.tve-fx-still[data-fx=mosaic]::after { inset: 19% 22%; background: repeating-conic-gradient(#386176dc 0 25%,#afc9ddc9 0 50%) 0 0 / 12px 12px; }
+.tve-fx-still[data-fx=regionBlur]::after { inset: 19% 22%; backdrop-filter: blur(4px); background: #e3ebf333; }
+@container (width < 330px) {
+  .tve-fx section { padding-inline: 11px; }
+}

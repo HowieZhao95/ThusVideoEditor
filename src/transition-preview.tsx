@@ -216,7 +216,7 @@ export function EditingPreview({ fps, demo }: { fps: number; demo: Demo }) {
         ref={canvas}
         role="img"
         aria-label={t(
-          demo.kind === "transition" ? "transitionPreview" : "effectPreview"
+          demo.kind === "transition" ? "transitionPreview" : demo.kind === "motion" ? "motionPreview" : "effectPreview"
         )}
         data-transition={
           demo.kind === "transition" ? (transition?.type ?? "none") : undefined

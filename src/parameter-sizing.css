@@ -1,0 +1,14 @@
+/* Keep the slider width steady while the number of digits changes. */
+.tve-tools .tve-exact,
+.tve-param[data-dense] .tve-exact {
+  padding-inline: 3px;
+  gap: 2px;
+}
+.tve-param[data-dense] .tve-exact input[type=text] {
+  font-size: 11px;
+}
+/* Long time readouts also need room for the unit switch. Reserve the rail
+   and gap first, even when a host mounts the control inside a narrow popover. */
+.tve-param[data-wide] {
+  grid-template-columns: minmax(30px, 1fr) min(94px, calc(100% - 42px));
+}

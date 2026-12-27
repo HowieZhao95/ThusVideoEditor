@@ -1,7 +1,7 @@
 import { corsMediaUrl } from "./cors-media-url";
 import { resolveMediaReference } from "../media-environment";
 import type { VideoElement } from "../types";
-import { drawClipEffects } from "./clip-effects";
+import { drawClipEffects, needsEffectCanvas } from "./clip-effects";
 import { sourceTimecode } from "./source-timecode";
 
 /** Range-based source shared by frame capture, time remapping and motion analysis. */
@@ -56,7 +56,7 @@ export async function captureClipStill(
     if (!frame) throw new Error("VIDEO_FRAME_UNAVAILABLE");
     const raster = document.createElement("canvas");
     const image = frame.canvas;
-    const bakedCrop = !!clip.effects?.length;
+    const bakedCrop = needsEffectCanvas(clip);
     const density = Math.max(
       1,
       Math.min(image.width / clip.width, image.height / clip.height)
