@@ -28,7 +28,7 @@ import { InlineName } from "./ui/inline-name";
 import { formatTimecode } from "./Timecode";
 import { exportName, projectName } from "./lib/editor-names";
 import { useEditorState } from "./hooks/useEditorState";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { exportVideo, exportVideoToStream } from "./browser-webm-export";
 import type { VideoExportSink } from "./lib/video-export-stream";
 import { CanvasInteractionOverlay } from "./CanvasInteractionOverlay";
@@ -51,7 +51,7 @@ import { useVideoEditorI18n } from "./useVideoEditorI18n";
 
 type VideoFormat = "webm" | "mp4";
 type AudioFormat = "wav" | "mp3";
-type Delivery = { name: string; summary: string };
+type Delivery = { name: string; summary: string; destination: "canvas" | "download"; audioOnly: boolean };
 type ExportState =
   | { status: "idle" }
   | { status: "exporting"; progress: number; delivery: Delivery }
@@ -140,6 +140,22 @@ function Choices<T extends string | number>({
   );
 }
 
+// Keep the in-flight delivery alive across document changes, but cancel it
+// when the workspace closes. Only export controls subscribe to progress.
+function useExportSession() {
+  const [exportState, setExportState] = useState<ExportState>({ status: "idle" });
+  const controllerRef = useRef<AbortController | null>(null);
+  useEffect(() => () => controllerRef.current?.abort(), []);
+  return { exportState, setExportState, controllerRef };
+}
+
+const ExportContext = createContext<ReturnType<typeof useExportSession> | null>(null);
+
+function ExportScope({ children }: { children: ReactNode }) {
+  const session = useExportSession();
+  return <ExportContext.Provider value={session}>{children}</ExportContext.Provider>;
+}
+
 function ExportButton({
   configRef,
   onExport,
@@ -156,7 +172,9 @@ function ExportButton({
     state: { config, currentFrame, isPlaying },
     dispatch,
   } = useEditorState();
-  const [exportState, setExportState] = useState<ExportState>({ status: "idle" });
+  const session = useContext(ExportContext);
+  if (!session) throw new Error("Missing video export scope");
+  const { exportState, setExportState, controllerRef } = session;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customName, setCustomName] = useState("");
   const [audioOnly, setAudioOnly] = useState(false);
@@ -168,7 +186,6 @@ function ExportButton({
   const [videoDestination, setVideoDestination] = useState<"download" | "canvas">("download");
   const [resolution, setResolution] = useState(0);
   const [outputFps, setOutputFps] = useState(0);
-  const controllerRef = useRef<AbortController | null>(null);
   const format = audioOnly ? audioFormat : videoFormat;
   const canvasAvailable = !audioOnly && !!(onExport || (openExportStream && onStreamExport));
   const destination = canvasAvailable ? videoDestination : "download";
@@ -193,8 +210,6 @@ function ExportButton({
   );
   const exportDisabled = empty || !!blocked.length || !!mp4Issue;
 
-  useEffect(() => () => controllerRef.current?.abort(), []);
-
   const handleExport = useCallback(
     async (browserDownload = false) => {
       const config = configRef.current;
@@ -209,6 +224,8 @@ function ExportButton({
       // information tied to the same immutable document used by the encoder.
       const output = outputSettings(config, resolution, outputFps);
       const delivery: Delivery = {
+        destination,
+        audioOnly,
         name: exportName(customName || projectName(config, t("untitledProject")), format),
         summary:
           (audioOnly ? audioSummary : videoSummary(output)) +
@@ -345,9 +362,8 @@ function ExportButton({
   );
 
   const changeOpen = (open: boolean) => {
-    if (isExporting) return;
     if (open && isPlaying) dispatch({ type: "SET_PLAYING", playing: false });
-    if (!open) setExportState({ status: "idle" });
+    if (!open && !isExporting) setExportState({ status: "idle" });
     setSettingsOpen(open);
   };
   const cancel = () => {
@@ -358,14 +374,18 @@ function ExportButton({
   const clearError = () => {
     if (exportState.status === "error") setExportState({ status: "idle" });
   };
-  const FileIcon = audioOnly ? FileAudio : FileVideo;
+  const delivery = isExporting || isDone ? exportState.delivery : null;
+  const FileIcon = (delivery?.audioOnly ?? audioOnly) ? FileAudio : FileVideo;
+  const completedLabel = t(delivery?.destination === "canvas" ? "renderedToCanvas" : "downloaded");
+  const triggerLabel = isExporting ? progress + "%" : isDone ? completedLabel :
+    exportState.status === "error" ? t("exportFailed") : t("exportMedia");
 
   return (
     <Dialog open={settingsOpen} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <button className="tve-primary tve-export-trigger" title={t("exportMediaDescription")} type="button">
           <ArrowUpFromLine size={15} />
-          {t("exportMedia")}
+          {settingsOpen ? t("exportMedia") : triggerLabel}
         </button>
       </DialogTrigger>
       <DialogContent
@@ -375,7 +395,7 @@ function ExportButton({
         aria-modal="true"
         showCloseButton={false}
         onEscapeKeyDown={(event) => {
-          if (isExporting || event.target instanceof HTMLInputElement) event.preventDefault();
+          if (event.target instanceof HTMLInputElement) event.preventDefault();
         }}
       >
         <header>
@@ -383,14 +403,12 @@ function ExportButton({
             {isExporting
               ? t("exportProgress")
               : isDone
-                ? t(destination === "canvas" ? "renderedToCanvas" : "downloaded")
+                ? completedLabel
                 : t("exportTitle")}
           </DialogTitle>
-          {!isExporting && (
-            <DialogClose className="tve-icon" aria-label={t("closeExportSettings")}>
-              <X />
-            </DialogClose>
-          )}
+          <DialogClose className="tve-icon" aria-label={t("closeExportSettings")}>
+            <X />
+          </DialogClose>
         </header>
         {isExporting || isDone ? (
           <div className="tve-delivery" role="status">
@@ -692,6 +710,8 @@ function ExportButton({
 // ── Public component ──────────────────────────────────────────────────────────
 
 export type VideoEditorLiteProps = Omit<VideoEditorProps, "preview"> & {
+  /** Reset editing state without interrupting the export of the previous cut. */
+  documentKey?: string;
   mediaScope?: { projectId: string; canvasId: string };
   /** Publish the rendered file to its originating canvas while this export is active. */
   onExport?: (blob: Blob, mimeType: string, config?: VideoStudioConfig, signal?: AbortSignal) => void | Promise<void>;
@@ -703,6 +723,7 @@ export type VideoEditorLiteProps = Omit<VideoEditorProps, "preview"> & {
 };
 
 export function VideoEditorLite({
+  documentKey,
   mediaScope,
   onExport,
   openExportStream,
@@ -725,11 +746,12 @@ export function VideoEditorLite({
     []
   );
 
-  return (
+  const editor = (
     <ClipMediaHostContext.Provider
       value={{ upload: editorProps.onUploadBackground, openStream: openExportStream, scope: mediaScope }}
     >
       <VideoEditor
+        key={documentKey}
         {...editorProps}
         toolbarRightSlot={
           <>
@@ -773,4 +795,5 @@ export function VideoEditorLite({
       />
     </ClipMediaHostContext.Provider>
   );
+  return <ExportScope>{editor}</ExportScope>;
 }

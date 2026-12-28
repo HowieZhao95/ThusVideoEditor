@@ -161,7 +161,7 @@ function GlobalProperties({ showLibrary }: { showLibrary: boolean }) {
               dispatch({
                 type: "RESIZE_CANVAS",
                 aspectRatio,
-                resolution: config.resolution,
+                resolution: exactResolution ? resolution : config.resolution,
                 ...dimensionsForAspect(config.width, config.height, aspectRatio),
               });
             }}
